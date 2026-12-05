@@ -15,12 +15,13 @@ drumbeat-m0/parallax_exp_out/
 *.pyo
 crash.log
 
-# ---------- 试玩数据（日志/截图/录制视频，含隐私，不入库）----------
-output/
+# ---------- 试玩数据 ----------
 **/playtest_log.csv
 **/playtest_summary.csv
 **/play_records.json
 **/play_records.json.tmp
+# 手势轨迹（logs/gesture-*.jsonl 与回看出的 png）属本地调参数据
+drumbeat-m0/logs/
 # 玩家档案（持有物 / 搭配 / 保底计数）属本地存档，不进仓库
 **/profile.json
 **/profile.json.tmp
@@ -31,23 +32,25 @@ tools/node_modules/
 node_modules/
 
 # ---------- Python 虚拟环境 ----------
-# .venv/ 已按用户要求入库（Windows 平台 Python 3.13 环境约 86MB）
+.venv/
+venv/
+**/.venv/
 
 # ---------- WorkBuddy 工作记忆 ----------
 .workbuddy/
 
-# ---------- 原始素材包 ----------
-# art-source/ 已按用户要求入库：PNG 已无损转换为 WebP（约 376MB → 204MB，
-# 逐像素校验零差异），转换脚本 tools/convert_art_to_webp.py。
-# 历史备份与压缩包仍不入库。
-art-source/*_backup_*/
-art-source/*.zip
+# ---------- 原始素材包（约 376 MB，本地保存，不入库）----------
+# 原始 AI 素材包（品红底，需处理），与 drumbeat-m0/assets/ 的成品并存。
+# 体积过大不进仓库，协作时另行分发；处理规则见 README「美术素材 → 抠图规则」。
+art-source/
 
 # ---------- 汇报成品（约 95 MB，本地保存，不入库）----------
 docs/汇报/*.pptx
 docs/汇报/*.docx
 
 # ---------- 素材临时备份与打包 ----------
+art-source/*_backup_*/
+art-source/*.zip
 drumbeat-m0/assets.bak/
 
 # ---------- Trae 内部产物 ----------
