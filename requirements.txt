@@ -1,0 +1,12 @@
+# 《踏鼓 / Project Drumbeat》键盘模式运行依赖
+# 安装：python -m pip install -r requirements.txt
+# 手势（摄像头）模式另见 requirements-pose.txt
+
+# 渲染与输入
+pygame>=2.6,<3
+# 帧处理 / 合成音频时钟
+numpy>=1.26
+# 音频时钟（无音频设备时游戏自动降级到静音时钟，判定照常）
+sounddevice>=0.4
+# 图像验收脚本读取帧素材
+Pillow>=10.0

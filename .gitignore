@@ -16,6 +16,8 @@ drumbeat-m0/parallax_exp_out/
 crash.log
 
 # ---------- 试玩数据 ----------
+# output/ 是实机试玩日志与截帧（含摄像头画面，属隐私数据），只在本地保留
+output/
 **/playtest_log.csv
 **/playtest_summary.csv
 **/play_records.json
@@ -32,6 +34,10 @@ tools/node_modules/
 node_modules/
 
 # ---------- Python 虚拟环境 ----------
+# 注意：仓库根的 .venv/ 已按用户要求入库（Windows / Python 3.13，约 86MB）。
+# 下面三条只阻止「新建的」虚拟环境被误提交，对已跟踪的 .venv/ 不生效；
+# 但不要对它执行 `git rm -r --cached .venv` —— 那会把它从仓库里摘掉。
+# 新克隆若不想用仓库自带环境，按 README 用 requirements.txt 另建即可。
 .venv/
 venv/
 **/.venv/
@@ -39,18 +45,18 @@ venv/
 # ---------- WorkBuddy 工作记忆 ----------
 .workbuddy/
 
-# ---------- 原始素材包（约 376 MB，本地保存，不入库）----------
-# 原始 AI 素材包（品红底，需处理），与 drumbeat-m0/assets/ 的成品并存。
-# 体积过大不进仓库，协作时另行分发；处理规则见 README「美术素材 → 抠图规则」。
-art-source/
+# ---------- 原始素材包 ----------
+# 注意：art-source/ 同样已入库（PNG 已无损转 WebP，约 376MB → 204MB，
+# 逐像素校验零差异；转换脚本 tools/convert_art_to_webp.py）。
+# 历史备份与压缩包不入库。
+art-source/*_backup_*/
+art-source/*.zip
 
 # ---------- 汇报成品（约 95 MB，本地保存，不入库）----------
 docs/汇报/*.pptx
 docs/汇报/*.docx
 
 # ---------- 素材临时备份与打包 ----------
-art-source/*_backup_*/
-art-source/*.zip
 drumbeat-m0/assets.bak/
 
 # ---------- Trae 内部产物 ----------

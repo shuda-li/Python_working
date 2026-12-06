@@ -3,20 +3,23 @@ setlocal
 cd /d "%~dp0"
 title Drumbeat M0 - Gesture Mode
 
-rem ASCII-only on purpose: see launcher notes. Gesture mode adds
-rem camera + MediaPipe on top of the keyboard build.
+rem ASCII-only on purpose: cmd.exe reads .bat with the active OEM codepage.
+rem Any non-ASCII byte here can shift line offsets and produce garbage commands.
 
+rem Pick the FIRST interpreter that can actually import the gesture stack.
+rem Existence alone is not enough: the repo .venv may hold only the keyboard
+rem deps (pygame/numpy) while a parent .venv holds cv2/mediapipe. Probing the
+rem imports lets a half-provisioned venv fall through to a working one.
 set "PY="
-if exist "%~dp0.venv\Scripts\python.exe" set "PY=%~dp0.venv\Scripts\python.exe"
-if not defined PY if exist "%~dp0drumbeat-m0\.venv\Scripts\python.exe" set "PY=%~dp0drumbeat-m0\.venv\Scripts\python.exe"
-if not defined PY if exist "%~dp0..\.venv\Scripts\python.exe" set "PY=%~dp0..\.venv\Scripts\python.exe"
-if not defined PY if exist "%~dp0..\..\.venv\Scripts\python.exe" set "PY=%~dp0..\..\.venv\Scripts\python.exe"
+set "SEEN="
+call :probe "%~dp0.venv\Scripts\python.exe"
+if not defined PY call :probe "%~dp0drumbeat-m0\.venv\Scripts\python.exe"
+if not defined PY call :probe "%~dp0..\.venv\Scripts\python.exe"
+if not defined PY call :probe "%~dp0..\..\.venv\Scripts\python.exe"
+if not defined PY if defined SEEN goto NODEP
 if not defined PY goto NOPY
 
 echo [1/3] python : %PY%
-"%PY%" -c "import pygame, cv2, mediapipe" >nul 2>&1
-if errorlevel 1 goto NODEP
-
 echo [2/3] camera model : drumbeat-m0\models\hand_landmarker.task
 if not exist "%~dp0drumbeat-m0\models\hand_landmarker.task" echo         [WARN] model missing, gesture mode will fail to start
 
@@ -35,11 +38,21 @@ set "CODE=%ERRORLEVEL%"
 if not "%CODE%"=="0" goto FAILED
 exit /b 0
 
+:probe
+if defined PY goto :eof
+if not exist "%~1" goto :eof
+set "SEEN=1"
+"%~1" -c "import pygame, cv2, mediapipe" >nul 2>&1
+if errorlevel 1 goto :eof
+set "PY=%~1"
+goto :eof
+
 :NOPY
 echo.
-echo [ERROR] .venv not found. Expected one of:
+echo [ERROR] no python.exe found. Expected one of:
 echo     .venv\Scripts\python.exe
 echo     drumbeat-m0\.venv\Scripts\python.exe
+echo     ..\.venv\Scripts\python.exe
 echo.
 echo Fix:
 echo     python -m venv .venv
@@ -51,9 +64,9 @@ exit /b 1
 
 :NODEP
 echo.
-echo [ERROR] .venv exists but pygame / cv2 / mediapipe is missing.
+echo [ERROR] a python.exe was found, but none can import pygame + cv2 + mediapipe.
 echo.
-echo Fix:
+echo Fix (use the same interpreter for both files):
 echo     .venv\Scripts\python.exe -m pip install -r requirements.txt
 echo     .venv\Scripts\python.exe -m pip install -r requirements-pose.txt
 echo.

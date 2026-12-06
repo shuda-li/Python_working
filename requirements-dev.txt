@@ -1,0 +1,6 @@
+# 打包与开发额外依赖
+# 安装：python -m pip install -r requirements-dev.txt
+-r requirements.txt
+
+# 打包单文件 exe（build.ps1 / 踏鼓M0.spec）
+pyinstaller>=6.0

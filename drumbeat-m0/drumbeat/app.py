@@ -1008,12 +1008,16 @@ class Game:
             for hz in self.level.hazard_rects:
                 if box.overlaps(hz):
                     self._hurt_player(15.0, t, "尖刺")
-        for ev in trap_events:           # 炸弹：爆炸帧命中，沿远离炸弹方向击飞
-            if ev["type"] == "bomb_blast":
+        for ev in trap_events:           # 炸弹：爆炸演出独立于命中；伤害沿远离炸弹方向击飞
+            if ev["type"] == "bomb_explode":
+                cfg = DATA.camera["explosion_shake"]
+                self.renderer.cam.explosion_shake(
+                    float(cfg["amp_px"]), float(cfg["dur_s"]), float(cfg["rot_deg"]),
+                    float(cfg["freq_x"]), float(cfg["freq_y"]), float(cfg["freq_rot"]))
+            elif ev["type"] == "bomb_blast":
                 center_x = ev["rect"].x + ev["rect"].w / 2.0
                 vx = 7.0 if p.x >= center_x else -7.0
                 self._hurt_player(float(ev["damage"]), t, "炸弹", launch=(vx, 7.5))
-                self.renderer.cam.shake(6.0, 0.2)
 
         # Boss 触发与更新
         if not self.level.boss_engaged and p.x >= self.level.boss_trigger_x:

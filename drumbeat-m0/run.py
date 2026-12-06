@@ -33,14 +33,27 @@ def main() -> int:
     try:
         import argparse
         ap = argparse.ArgumentParser(description="踏鼓 M0 原型")
-        ap.add_argument("--gesture", action="store_true", help="启用摄像头手势控制（需另开 gesture_drum.py）")
-        ap.add_argument("--gesture-port", type=int, default=9977, help="手势 UDP 端口")
-        ap.add_argument("--gesture-latency-ms", type=float, default=0.0,
-                        help="视觉链路延迟补偿（毫秒），从按键时间戳中扣除")
+        ap.add_argument("--pose", action="store_true",
+                        help="启用摄像头手势控制（进程内输入层，需 mediapipe / opencv）")
+        # 旧参数保留为兼容别名：手势已从「外部进程 + UDP 桥」迁到进程内输入层，
+        # 端口与延迟补偿都不再适用（延迟由 service 按事件时刻反算音频时钟吸收）。
+        ap.add_argument("--gesture", action="store_true",
+                        help="[已废弃] 等价于 --pose")
+        ap.add_argument("--gesture-port", type=int, default=None,
+                        help="[已废弃] UDP 手势桥已移除，该参数被忽略")
+        ap.add_argument("--gesture-latency-ms", type=float, default=None,
+                        help="[已废弃] 延迟补偿改由手势层自动吸收，该参数被忽略")
         args = ap.parse_args()
+        if args.gesture_port is not None or args.gesture_latency_ms is not None:
+            print("[warn] --gesture-port / --gesture-latency-ms 已废弃并被忽略："
+                  "手势已改为进程内输入层，不再走 UDP。")
+        if args.gesture and not args.pose:
+            print("[warn] --gesture 已废弃，请改用 --pose。")
+        if (args.pose or args.gesture) and "--pose" not in sys.argv:
+            # app.main() 通过 sys.argv 判定是否起手势层，这里补齐别名。
+            sys.argv.append("--pose")
         from drumbeat.app import main as app_main
-        return app_main(gesture=args.gesture, gesture_port=args.gesture_port,
-                        gesture_latency_ms=args.gesture_latency_ms)
+        return app_main()
     except Exception:
         _report(traceback.format_exc())
         return 1
