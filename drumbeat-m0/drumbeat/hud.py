@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import math
+import os
 import random
 
 import pygame
@@ -66,9 +67,7 @@ PLAY_SAFE_RECT = (0, HUD_TOP_BAND_H, SCREEN_W, SCREEN_H - HUD_TOP_BAND_H - HUD_S
 #   间距 None = 按自身宽度连续平铺
 #   雾强度 0.0 = 不叠雾；>0 表示向雾色混合的比例（大气透视，用于远景层营造纵深）
 #
-# 分层（见 docs/视差背景提示词指南.md）：天空渐变 → far 远景 → cloud 云 → lantern 灯笼 → mid 中景 → 世界。
-# 装饰灯笼原挂在前景层（fore），会盖住角色与 Boss；现改挂背景，位于中景祠堂之前，
-# 视差系数 0.35 < mid 0.55，按纵深移动，并被建筑/地形/角色正确遮挡。
+# 分层（见 docs/视差背景提示词指南.md）：天空渐变 → far 远景 → cloud 云 → mid 中景 → 世界 → fore 前景。
 # 远景层选 远景层_1（青绿山峦，与潮汕祠堂风格一致）；远景层_3 是海滩水乡，
 # 启用会触发 T4-2 的场景气质冲突（U-11），故不启用。
 # 远景用 top 锚点定位在屋顶上方的天空带，底部被云层自然遮住，不产生浮空硬边。
@@ -76,10 +75,9 @@ PLAY_SAFE_RECT = (0, HUD_TOP_BAND_H, SCREEN_W, SCREEN_H - HUD_TOP_BAND_H - HUD_S
 PARALLAX_LAYERS = [
     ("far", 0.15, 0.55, "top", 0.06, None, 0.45, True),
     ("cloud1", 0.06, 1.00, "top", 0.06, None, 0.0),
-    # 装饰灯笼：从前景移到背景，缩放/高度沿用原值，只改视差系数与绘制顺序。
-    ("lantern", 0.35, 0.20, "top", 0.02, 760, 0.0),
     ("mid", 0.55, 1.15, "ground", 0.35, None, 0.0),
 ]
+FOREGROUND_LAYER = ("fore", 1.35, 0.20, "top", 0.02, 760, 0.0)
 
 # 雾色（大气透视）：接近天空底端颜色，远景层叠此色可降低对比度、提亮、偏冷。
 FOG_COLOR = (205, 212, 232)
@@ -94,12 +92,39 @@ RUN_FRAME_COUNT = 24
 _ATK_RNG = random.Random(20261130)
 
 
+# 中文环境字体差异太多，先按覆盖最广的排。
+_FONT_CANDIDATES = ("microsoftyaheiui", "microsoftyahei", "simhei", "simsun", "notosanscjksc", "arialunicodems")
+# 兜底直接按文件名找：pygame 2.6.1 的 match_font 在部分 Windows 机器上会因为
+# 注册表里存在非字符串的字体值而抛 TypeError（splitext 收到 int），整局都起不来。
+_FONT_FILES = ("msyh.ttc", "msyhbd.ttc", "simhei.ttf", "simsun.ttc", "Deng.ttf", "arialuni.ttf")
+
+
+def _font_dirs() -> list[str]:
+    dirs = []
+    windir = os.environ.get("WINDIR") or os.environ.get("SystemRoot") or r"C:\Windows"
+    dirs.append(os.path.join(windir, "Fonts"))
+    dirs.append(os.path.join(os.path.expanduser("~"), "AppData", "Local", "Microsoft", "Windows", "Fonts"))
+    return dirs
+
+
 def load_font(size: int) -> pygame.font.Font:
-    for name in ("microsoftyaheiui", "microsoftyahei", "simhei", "simsun", "notosanscjksc", "arialunicodems"):
-        path = pygame.font.match_font(name)
-        if path:
-            return pygame.font.Font(path, size)
-    return pygame.font.SysFont(None, size)
+    for filename in _FONT_FILES:
+        for folder in _font_dirs():
+            path = os.path.join(folder, filename)
+            if os.path.isfile(path):
+                try:
+                    return pygame.font.Font(path, size)
+                except Exception:
+                    continue
+    try:
+        for name in _FONT_CANDIDATES:
+            path = pygame.font.match_font(name)
+            if path:
+                return pygame.font.Font(path, size)
+    except Exception:
+        pass
+    # 最后兜底：内置字体（无中文，但至少能起来，不会把整局卡死）。
+    return pygame.font.Font(None, size)
 
 
 def _mix(a: tuple[int, int, int], b: tuple[int, int, int], t: float) -> tuple[int, int, int]:
@@ -207,11 +232,6 @@ class Camera:
         self.shake_amp = 0.0        # 震动幅度（像素）
         self.shake_rot = 0.0        # 微旋转幅度（度）
         self.shake_clock = 0.0      # 震动计时（决定抖动相位）
-        # 爆炸专用频率：None 表示沿用 camera.json 的全局 shake 频率；
-        # 由 explosion_shake() 写入，clear_shake() 复位。
-        self.shake_freq_x: float | None = None
-        self.shake_freq_y: float | None = None
-        self.shake_freq_rot: float | None = None
         self.script_x: float | None = None   # 脚本镜头位置（演出用；None = 跟随玩家）
         # 分区相机边界：过门时在 zone_blend_s 内从旧边界插值到新边界，避免硬跳
         self.bounds_from: tuple[float, float] | None = None
@@ -338,27 +358,6 @@ class Camera:
         self.shake_t = max(self.shake_t, float(dur_s))
         self.shake_clock = 0.0
 
-    def explosion_shake(self, amp_px: float, dur_s: float, rot_deg: float,
-                        freq_x: float, freq_y: float, freq_rot: float) -> None:
-        """炸弹爆炸专用震动：幅度、时长、三轴频率全部由调用方（配置）指定。
-
-        与 shake() 的区别：覆盖本次三轴频率，令爆炸抖动明显区别于普通受击；
-        参数校验保证 0 时长或 0 幅度不会残留半截状态。
-        """
-        amp = max(0.0, float(amp_px))
-        dur = max(0.0, float(dur_s))
-        if amp <= 0.0 or dur <= 0.0:
-            self.clear_shake()
-            return
-        self.shake_amp = max(self.shake_amp, amp)
-        self.shake_rot = max(self.shake_rot, abs(float(rot_deg)))
-        self.shake_dur = max(self.shake_dur, dur)
-        self.shake_t = max(self.shake_t, dur)
-        self.shake_clock = 0.0
-        self.shake_freq_x = max(0.0, float(freq_x))
-        self.shake_freq_y = max(0.0, float(freq_y))
-        self.shake_freq_rot = max(0.0, float(freq_rot))
-
     def clear_shake(self) -> None:
         """立即停止震动并归零回正（重开局、震动结束时调用）。"""
         self.shake_t = 0.0
@@ -366,9 +365,6 @@ class Camera:
         self.shake_amp = 0.0
         self.shake_rot = 0.0
         self.shake_clock = 0.0
-        self.shake_freq_x = None
-        self.shake_freq_y = None
-        self.shake_freq_rot = None
 
     def tick(self, dt: float) -> None:
         """推进震动计时；结束后清零，保证画面回到原始角度与位置。"""
@@ -388,13 +384,9 @@ class Camera:
         k2 = k * k                         # 平方衰减：起手最猛，迅速收住
         amp = self.shake_amp * k2
         t = self.shake_clock
-        # 爆炸震动带独立频率；其余震动沿用全局配置（对现有调用零影响）
-        fx = self.shake_freq_x if self.shake_freq_x is not None else float(cfg["freq_x"])
-        fy = self.shake_freq_y if self.shake_freq_y is not None else float(cfg["freq_y"])
-        fr = self.shake_freq_rot if self.shake_freq_rot is not None else float(cfg["freq_rot"])
-        dx = amp * math.sin(t * 2.0 * math.pi * fx)
-        dy = amp * 0.55 * math.sin(t * 2.0 * math.pi * fy + 1.2)
-        rot = self.shake_rot * k2 * math.sin(t * 2.0 * math.pi * fr + 0.7)
+        dx = amp * math.sin(t * 2.0 * math.pi * float(cfg["freq_x"]))
+        dy = amp * 0.55 * math.sin(t * 2.0 * math.pi * float(cfg["freq_y"]) + 1.2)
+        rot = self.shake_rot * k2 * math.sin(t * 2.0 * math.pi * float(cfg["freq_rot"]) + 0.7)
         return (dx, dy, rot)
 
 
@@ -558,6 +550,9 @@ class Renderer:
         # 坠地冲击尘土（画在角色之上，形成前扬感）
         self._update_dust(dt)
         self._draw_dust(surf)
+
+        # 前景层画在角色之后，形成纵深遮挡
+        self._blit_layer(surf, self._prep_layer(*FOREGROUND_LAYER))
 
         # 大招 30% 暗化：叠加在 15% 背景暗化之上，覆盖整个世界（含玩家），
         # HUD 在 draw_hud 中绘制于其后，不受影响。
@@ -1979,3 +1974,38 @@ class Renderer:
         for lab in labels:
             w, _ = self.draw_keycap(surf, lab, cx, y, scale)
             cx += w + gap
+
+    # ------------------------------------------------------------------ 跟拍引导
+    def draw_beat_hint(self, surf, beat_pos: float, bpm: float) -> None:
+        """下沿细条：显示本拍推进，并在下一拍到来前 120ms 起亮金闪烁。
+
+        只在手势模式里显示（键盘模式保持「音频单通道」的原始设计）。
+        刻意压到 6px 高、贴着下沿状态带，不侵入中央游玩区。
+        """
+        if bpm <= 0.0:
+            return
+        period = 60.0 / bpm
+        frac = float(beat_pos) - math.floor(float(beat_pos))
+        w, h = 260, 6
+        x = (SCREEN_W - w) // 2
+        y = SCREEN_H - 74
+        # 底板：半透明深色，避免亮背景下看不清
+        plate = pygame.Surface((w + 10, h + 10), pygame.SRCALPHA)
+        plate.fill((10, 10, 12, 120))
+        surf.blit(plate, (x - 5, y - 5))
+        pygame.draw.rect(surf, (58, 54, 48), pygame.Rect(x, y, w, h))
+        lead = min(0.45, 0.12 / period)          # 提前量占一拍的比例
+        near = frac >= 1.0 - lead
+        if near:
+            # 临近拍点：金色闪烁，越接近越亮
+            k = (frac - (1.0 - lead)) / max(1e-6, lead)
+            glow = (239, int(159 + 60 * (1.0 - k)), int(39 + 60 * (1.0 - k)))
+            width = w - int(w * k)               # 剩余待走的格子
+            pygame.draw.rect(surf, glow, pygame.Rect(x + w - width, y, width, h))
+            pygame.draw.rect(surf, (255, 236, 190), pygame.Rect(x, y - 2, w, 1))
+        else:
+            pygame.draw.rect(surf, (150, 126, 60), pygame.Rect(x, y, int(w * frac), h))
+        # 每拍四分的位置刻度，帮玩家感知小节
+        for i in range(1, 4):
+            tx = x + w * i // 4
+            pygame.draw.rect(surf, (24, 22, 20), pygame.Rect(tx, y, 1, h))

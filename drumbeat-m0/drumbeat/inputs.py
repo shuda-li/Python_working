@@ -7,9 +7,7 @@
 """
 from __future__ import annotations
 
-import time
 from dataclasses import dataclass, field
-from typing import Callable
 
 import pygame
 
@@ -62,12 +60,16 @@ class InputManager:
         self.quit_requested = False
         self.joysticks: list[pygame.joystick.Joystick] = []
         self.last_device = "keyboard"
-        # 手势桥接：默认未启用；attach_gesture() 后由 apply_gesture() 注入虚拟输入
-        self.gesture_bridge = None
-        self.gesture_facing: Callable[[], int] = lambda: 1
-        self.gesture_latency_ms = 0.0
-        self._gesture_active: dict[str, float] = {}
+        # 键鼠/手柄自己的持续状态，与返回出去的 InputFrame 分开存：
+        # 手势层会往 frame.held 里做并集，若把并集结果当成下一帧的基准，
+        # 手势一松手就会「永远按着」——所以基准必须是这份纯净的 _kbd。
+        self._kbd: dict[str, bool] = {}
         self._init_joysticks()
+
+    @property
+    def kbd_held(self) -> dict[str, bool]:
+        """纯键鼠/手柄的持续按键状态（手势层做并集时用）。"""
+        return self._kbd
 
     def _init_joysticks(self) -> None:
         try:
@@ -85,10 +87,11 @@ class InputManager:
 
     def poll(self, audio_time: float) -> InputFrame:
         """读取本帧事件并给每个按键打上音频时间戳。"""
-        f = InputFrame(held=dict(self.frame.held))
+        f = InputFrame(held=dict(self._kbd))
         for event in pygame.event.get():
             self._handle(event, f, audio_time)
         self._poll_joystick_axes(f)
+        self._kbd = dict(f.held)
         self.frame = f
         return f
 
@@ -153,55 +156,3 @@ class InputManager:
 
     def set_frame_time(self, t: float) -> None:
         self._frame_t = t
-
-    # ------------------------------------------------------------------ 手势虚拟输入
-    # 敲左/右鼓面（含转向连击）同时算一次游戏攻击判定。
-    # 方向键负责走位，attack 负责进入 judgement.judge()，两者共用同一时间戳。
-    TAP_GESTURES = frozenset({"left", "right", "turn_left", "turn_right"})
-
-    def attach_gesture(self, bridge, facing_provider: Callable[[], int] | None = None,
-                       latency_ms: float | None = None) -> None:
-        """挂接 GestureBridge。facing_provider 返回 1 / -1，用于「前进」方向。"""
-        self.gesture_bridge = bridge
-        if facing_provider is not None:
-            self.gesture_facing = facing_provider
-        if latency_ms is None:
-            latency_ms = float(getattr(bridge, "latency_ms", 0.0))
-        self.gesture_latency_ms = float(latency_ms)
-
-    def apply_gesture(self, frame: InputFrame, audio_time: float) -> InputFrame:
-        """把本帧收到的手势事件转成虚拟按键，写回 frame 与 self.frame。"""
-        bridge = self.gesture_bridge
-        if bridge is None:
-            return frame
-        now = time.monotonic()
-        tap_injected = False  # 同一帧左右双敲只结算一次攻击判定
-        for ev in bridge.drain():
-            action, duration = bridge.ACTION_MAP.get(ev.action, (None, 0.0))
-            if action is None:
-                # forward：沿当前面向持续前进
-                action = "left" if self.gesture_facing() < 0 else "right"
-                duration = float(ev.params.get("hold_ms", 1200)) / 1000.0
-            press_time = max(0.0, float(audio_time) - self.gesture_latency_ms / 1000.0)
-            if not frame.held.get(action):
-                frame.presses.append(Press(action, press_time))
-            frame.held[action] = True
-            self._gesture_active[action] = now + duration
-            self.last_device = "gesture"
-            # 左右鼓面敲击 = 走位 + 攻击判定，时间戳与走位一致
-            if (ev.action in self.TAP_GESTURES and not tap_injected
-                    and not frame.held.get("attack")):
-                frame.presses.append(Press("attack", press_time))
-                self._gesture_active["attack"] = now + 0.06
-                tap_injected = True
-
-        for action, until in list(self._gesture_active.items()):
-            if until <= now:
-                self._gesture_active.pop(action, None)
-                if not any(p.action == action for p in frame.presses):
-                    frame.held[action] = False
-                    frame.releases.append(action)
-            else:
-                frame.held[action] = True
-        self.frame = frame
-        return frame
