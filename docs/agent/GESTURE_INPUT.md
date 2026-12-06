@@ -119,8 +119,11 @@ python tools/gesture_trace.py       # 跑完一局后回看 dx/dy 曲线
 
 ## 八、已知限制
 
-- **启动约 6–8 秒**：摄像头打开（DirectShow 首次格式协商）+ HandLandmarker 建图各占一半。启动期间 `start()` 已返回、键盘照常可玩，只是手势样本还没到；预览窗出现即代表就绪。
+- **启动约 6–10 秒**：摄像头打开（DirectShow 首次格式协商）+ HandLandmarker 建图各占一半。启动期间 `start()` 已返回、键盘照常可玩，只是手势样本还没到；预览窗出现即代表就绪。实测 tracker 稳定后约 30fps、推理延迟 12ms 左右。
 - **镜头格式**：不设 `MJPG` 时多数摄像头按 YUY2 出 640×480，帧率被压到 1–2fps（实测）。tracker 已固定 `CAP_PROP_FOURCC = MJPG` + 30fps，稳定在 25–30fps、推理 27ms 左右。
 - mediapipe 1.x 只有 tasks API，模型文件固定读 `drumbeat-m0/models/hand_landmarker.task`；缺失时会尝试下载，**离线环境请随包附带**（7.8MB）。模型用 `model_asset_buffer` 读入——工程放在中文路径下时 C++ 侧打不开中文路径（errno=-1）。
 - 映射按样本时间戳计算，掉帧不会改变阈值语义，但会让确认窗分辨率变粗（30fps 下 110ms 窗 ≈ 3 帧）。
 - 打包 exe：`models/hand_landmarker.task` 需要加进 `踏鼓M0.spec` 的 datas，否则打包后手势模式不可用。
+- 旧方案（独立进程 `gesture_drum.py` + UDP 桥）已归档到 `archive/gesture-udp-legacy/`，与游戏**无链路**。
+  `run.py` 仍接受 `--gesture` / `--gesture-port` / `--gesture-latency-ms`，但前两者只是 `--pose` 的废弃别名，
+  后两者已被忽略（延迟补偿改由 `service.poll_into` 按事件时刻反算音频时钟吸收）。

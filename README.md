@@ -75,7 +75,7 @@ TRAE_WORK_data_YingGe/
 │  ├─ 进度与验收/                项目进度.md、M0 任务清单、M0 开发状态、美术素材需求清单
 │  └─ screenshots/              画面预览截图（README 展示用，可由 preview.py 重新生成）
 ├─ art-source/picture/          原始素材包（AI 生成，品红底，体积过大不入库）
-├─ archive/                     历史归档（初版横版跑酷策划案、原稿备份）
+├─ archive/                     历史归档（初版横版跑酷策划案、原稿备份、gesture-udp-legacy 旧手势方案）
 ├─ tools/                       离线工具（美术处理 / 文档构建，均不进游戏包）
 │  ├─ art/                      美术处理：抠图、分帧、锚点对齐（make_*_frames.py、refine_edges.py）
 │  └─ docsbuild/                文档构建（md2docx.js / build_ppt.js + package.json）
@@ -87,7 +87,7 @@ TRAE_WORK_data_YingGe/
 
 ### 1. 环境准备
 
-需要 Python 3.10 或以上。仓库根目录已提供锁定版本的依赖清单：
+需要 Python 3.10 或以上。仓库根目录已提供依赖清单：
 
 ```bash
 python -m venv .venv
@@ -97,6 +97,10 @@ python -m pip install -r requirements.txt
 ```
 
 > 四个依赖：`pygame` 渲染与输入、`numpy` 帧处理、`sounddevice` 音频时钟、`Pillow` 供图像验收脚本读取帧素材。没有音频设备时游戏会自动降级到静音时钟，判定照常运行。打包 exe 时再装 `requirements-dev.txt`（追加 PyInstaller）。
+>
+> 仓库里**已带一份 Windows / Python 3.13 的 `.venv/`**（约 86MB，含键盘模式全部依赖），克隆后可直接运行；
+> 换机器或换平台时按上面三条重建即可。**手势模式必须把 `requirements.txt` 与 `requirements-pose.txt`
+> 装进同一个解释器**——两个 `.bat` 会逐个探测候选解释器，选中第一个能同时 `import pygame, cv2, mediapipe` 的。
 
 ### 2. 运行游戏
 
@@ -120,12 +124,16 @@ python run.py
 cd drumbeat-m0 && python run.py --pose
 ```
 
-游戏里按 `F5` 也能随时开关手势模式。启动后会弹出一个标定预览窗：竖线是 `walk_offset_px` 的起走阈值和 `walk_rearm_px` 的回中阈值，十字是静息原点——阈值不合适时**看这个窗调 `drumbeat/data/gesture_params.json`**，不用猜。手不在画面里时预览窗会亮红框，游戏下沿也会提示。
+游戏里按 `F5` 也能随时开关手势模式。启动后会弹出一个标定预览窗：竖线是 `walk_offset_px` 的起走阈值和 `walk_rearm_px` 的回中阈值，十字是静息原点——阈值不合适时**看这个窗调 `drumbeat-m0/drumbeat/data/gesture_params.json`**，不用猜。手不在画面里时预览窗会亮红框，游戏下沿也会提示。
 
-- 手势参数：`drumbeat/data/gesture_params.json`（阈值、确认窗、蹲的按住/切换模式等）
+- 手势参数：`drumbeat-m0/drumbeat/data/gesture_params.json`（阈值、确认窗、蹲的按住/切换模式等）
 - 轨迹回看：`python tools/gesture_trace.py`，把 `logs/gesture-*.jsonl` 画成 dx/dy 时序图并标出触发点
 - 离线验收：`python tools/gesture_test.py`（映射）、`python tools/pose_bridge_test.py`（注入链路）
 - 详细设计与契约见 `docs/agent/GESTURE_INPUT.md`
+- 启动约 6–10 秒（摄像头格式协商 + HandLandmarker 建图），预览窗出现即代表就绪；模型已随仓库提供（`drumbeat-m0/models/hand_landmarker.task`），离线可用
+
+> 旧的「独立进程 `gesture_drum.py` + UDP 桥」方案已归档到 `archive/gesture-udp-legacy/`，
+> 不再与游戏连通；手势语义未变，实现与调参一律走 `drumbeat/gesture/`。
 
 ### 4. 冒烟测试（不开窗口，速验核心链路）
 
@@ -384,7 +392,7 @@ python ../tools/art/make_attack_frames.py   # 重新从 art-source/hit/hitting_l
 
 ### 2. 美术接入现状（M1）
 
-- **视差层顺序**：天空渐变（取色自 `天空.png`）→ 云层 `云朵_2` → 中景 `level_map`（祠堂街景，仅去天空）→ 砖地 `ground_tile` → 角色 / 敌人 → 前景灯笼 `前景层_1`
+- **视差层顺序**：天空渐变（取色自 `天空.png`）→ 云层 `云朵_2` → 装饰灯笼 `前景层_1`（已移到背景，视差 0.35）→ 中景 `level_map`（祠堂街景，仅去天空）→ 砖地 `ground_tile` → 角色 / 敌人
 - **角色与敌人**已改用像素贴图；**缺图自动回退**程序化绘制（把 `assets/` 改名后游戏仍能正常运行、冒烟测试仍 PASS）
 - **渲染尺度**：`PIXELS_PER_UNIT = 80`，角色屏幕高约 149px
 - 层配置集中在 [hud.py](file:///d:/AI_APP/TRAE_WORK_data_YingGe/drumbeat-m0/drumbeat/hud.py) 顶部的 `PARALLAX_LAYERS` / `FOREGROUND_LAYER`（视差系数、缩放、锚点、平铺间距），改这几个数即可微调构图

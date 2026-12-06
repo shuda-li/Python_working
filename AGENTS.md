@@ -21,6 +21,16 @@
 - 不执行未知脚本；不运行构建、安装依赖或打包，除非任务明确要求。
 - 改完更新对应 `docs/agent/` 文档，并至少跑一次 `python tools/smoke_test.py` 确认 `SMOKE: PASS`。
 
+# 已归档、不要当现行代码看的东西
+
+- `archive/gesture-udp-legacy/`：旧的「独立进程 `gesture_drum.py` + UDP 桥」手势方案
+  （含 `stick_track.py`、`gesture_bridge.py`、8 个 `verify_*.py`、手部模型）。
+  它与游戏**已无链路**——`app.py` / `inputs.py` 里的挂接点已移除。
+  其中 `verify_gesture_bridge.py` 必然失败（它断言的 `attach_gesture` / `apply_gesture` 已删除），
+  **不要把它当回归基线**。手势相关的一切改动只走 `drumbeat-m0/drumbeat/gesture/`。
+- `docs/设计文档/手势击鼓*.md`：描述的是上述归档方案，顶部已加归档声明；
+  现行手势文档只有 `docs/agent/GESTURE_INPUT.md`。
+
 # 高风险区
 
 1. **判定核心不可乱动**：`drumbeat-m0/drumbeat/judgement.py` 与 ADR-001 的四条约定（按键帧锚点、极板上限 150 BPM、板式仅在小节边界分层离散切换、判定点固定第 1/3 拍）。改动必须全组同意，并在提示词中写明“不得改动判定数学”。
