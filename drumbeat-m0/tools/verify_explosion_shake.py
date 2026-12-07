@@ -1,7 +1,7 @@
 """炸弹爆炸震动效果验证脚本（无需显示器，纯逻辑验证）。
 
-运行：
-    .venv\\Scripts\\python.exe verify_explosion_shake.py
+运行（在 drumbeat-m0/ 下）：
+    .venv\\Scripts\\python.exe tools/verify_explosion_shake.py
 
 覆盖：
 1. 配置项完整且数值有效
@@ -17,7 +17,7 @@ import math
 import os
 import sys
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from drumbeat.config import DATA
 from drumbeat.hud import Camera

@@ -11,7 +11,8 @@ from dataclasses import dataclass, field
 
 import pygame
 
-ACTIONS = ("left", "right", "up", "down", "jump", "attack", "dash", "finisher")
+ACTIONS = ("left", "right", "up", "down", "jump", "attack", "dash", "finisher",
+           "dash_left", "dash_right")   # 后两个由手势后端注入：突进方向由甩手方向决定
 
 
 @dataclass

@@ -1,0 +1,11 @@
+# 运行《踏鼓》所需依赖（Python 3.10+，实测 3.12.11）
+# 键盘模式只需要 pygame / numpy / sounddevice / Pillow；
+# 手势模式（run.py --pose）另需 opencv-python 与 mediapipe；
+# matplotlib 只在离线分析脚本（tools/gesture_analyze.py 等）里用到。
+pygame==2.6.1
+numpy==2.5.4
+sounddevice==0.5.6
+Pillow==13.0.0
+opencv-python==5.0.0.93
+mediapipe==1.1.1
+matplotlib==3.11.2

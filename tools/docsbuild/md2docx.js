@@ -1,5 +1,12 @@
 // 《踏鼓》文档工具：Markdown → DOCX
 // 支持：多级标题 / 无序列表（含 2 空格缩进的二级嵌套）/ 有序列表 / 表格 / 代码块 / 引用 / 行内 **粗体** 与 `代码`
+//   另支持报告需要的排版指令（普通文档不会用到，写上才生效）：
+//     [[big]]文字        封面主标题（36pt，居中，加粗）
+//     [[center]]文字     居中一行（14pt）
+//     [[vspace:24]]      垂直空 24 磅（封面留白用）
+//     <!-- pagebreak --> 分页
+//     ![图注](相对路径)   居中插图 + 图注（png/jpg，宽度按版心等比缩放）
+//     ```mermaid 代码块   若同目录 figs/mermaid_<序号>.png 存在，自动换成该图片
 //
 // 用法（在 tools/docsbuild 目录下）：
 //   npm install
@@ -10,9 +17,11 @@
 //
 // 说明：正文中文用 Microsoft YaHei；若本机无该字体，Word 会自动回退到其他中文字体。
 const fs = require("fs");
+const path = require("path");
 const {
   Document, Packer, Paragraph, TextRun, Table, TableRow, TableCell,
   AlignmentType, WidthType, BorderStyle, ShadingType, LevelFormat, HeadingLevel,
+  ImageRun, PageBreak,
 } = require("docx");
 
 const CJK = "Microsoft YaHei";
@@ -20,6 +29,34 @@ const fBody = { ascii: "Arial", hAnsi: "Arial", eastAsia: CJK };
 const fMono = { ascii: "Consolas", hAnsi: "Consolas", eastAsia: CJK };
 const BODY = 22, SMALL = 20, MONO_SZ = 18, CELL = 20;   // 半磅：22 = 11pt
 const CONTENT_W = 9026;   // A4 宽 11906 DXA - 左右页边距各 1440
+const CONTENT_PT = 450;   // 版心宽度换算成磅（6.25 英寸），插图最大宽度
+
+let MD_DIR = ".";         // 输入 md 所在目录，图片按相对它解析
+
+// ---------------------------------------------------------------- 图片工具
+function pngSize(buf) {
+  // PNG 的 IHDR 固定从第 16 字节起是宽、高（大端 32 位）
+  if (buf.length < 24) return null;
+  return { w: buf.readUInt32BE(16), h: buf.readUInt32BE(20) };
+}
+
+function imageParagraph(absPath, maxPt = CONTENT_PT) {
+  if (!fs.existsSync(absPath)) {
+    console.warn(`[warn] 图片不存在，跳过：${absPath}`);
+    return null;
+  }
+  const buf = fs.readFileSync(absPath);
+  const size = pngSize(buf);
+  const ratio = size ? size.h / size.w : 0.6;          // 取不到尺寸就按 3:5 估
+  const width = maxPt;
+  const height = Math.round(width * ratio);
+  const type = /\.jpe?g$/i.test(absPath) ? "jpg" : "png";
+  return new Paragraph({
+    alignment: AlignmentType.CENTER,
+    spacing: { before: 120, after: 40 },
+    children: [new ImageRun({ type, data: buf, transformation: { width, height } })],
+  });
+}
 
 // ---------------------------------------------------------------- 行内解析
 function inline(text, base = {}) {
@@ -52,14 +89,40 @@ function parse(md) {
     if (/^-{3,}$/.test(line.trim())) continue;     // 分隔线
 
     if (line.trim().startsWith("```")) {           // 代码块
+      const lang = line.trim().slice(3).trim().toLowerCase();
       const buf = [];
       i++;
       while (i < raw.length && !raw[i].trim().startsWith("```")) { buf.push(raw[i]); i++; }
-      tokens.push({ t: "code", lines: buf });
+      tokens.push({ t: "code", lang, lines: buf });
       lastKind = "code";
       continue;
     }
     let m;
+    if (/^<!--\s*pagebreak\s*-->$/i.test(line.trim())) {          // 分页
+      tokens.push({ t: "pb" });
+      lastKind = "pb";
+      continue;
+    }
+    if ((m = line.match(/^!\[(.*?)\]\((.*?)\)\s*$/))) {           // 插图 + 图注
+      tokens.push({ t: "img", alt: m[1], src: m[2] });
+      lastKind = "img";
+      continue;
+    }
+    if ((m = line.match(/^\[\[big\]\]\s*(.*)$/))) {               // 封面主标题
+      tokens.push({ t: "big", text: m[1] });
+      lastKind = "big";
+      continue;
+    }
+    if ((m = line.match(/^\[\[center\]\]\s*(.*)$/))) {            // 居中一行
+      tokens.push({ t: "center", text: m[1] });
+      lastKind = "center";
+      continue;
+    }
+    if ((m = line.match(/^\[\[vspace:(\d+)\]\]\s*$/))) {          // 垂直留白
+      tokens.push({ t: "vspace", pt: parseInt(m[1], 10) });
+      lastKind = "vspace";
+      continue;
+    }
     if ((m = line.match(/^(#{1,6})\s+(.*)$/))) {   // 标题
       tokens.push({ t: "h", level: m[1].length, text: m[2].trim() });
       lastKind = "h" + m[1].length;
@@ -104,8 +167,46 @@ function build(tokens, numRefs) {
   const children = [];
   const border = { style: BorderStyle.SINGLE, size: 2, color: "BFBFBF" };
   const borders = { top: border, bottom: border, left: border, right: border, insideHorizontal: border, insideVertical: border };
+  let mermaidNo = 0;
 
   for (const tk of tokens) {
+    if (tk.t === "pb") {
+      children.push(new Paragraph({ children: [new PageBreak()] }));
+      continue;
+    }
+    if (tk.t === "big") {
+      children.push(new Paragraph({
+        alignment: AlignmentType.CENTER,
+        spacing: { before: 1500, after: 240 },
+        children: [new TextRun({ text: tk.text, bold: true, size: 52, font: fBody })],
+      }));
+      continue;
+    }
+    if (tk.t === "center") {
+      children.push(new Paragraph({
+        alignment: AlignmentType.CENTER,
+        spacing: { before: 60, after: 60, line: 320 },
+        children: inline(tk.text, { size: 26 }),
+      }));
+      continue;
+    }
+    if (tk.t === "vspace") {
+      children.push(new Paragraph({
+        spacing: { before: 0, after: tk.pt * 20 },
+        children: [new TextRun({ text: "", size: 2 })],
+      }));
+      continue;
+    }
+    if (tk.t === "img") {
+      const pic = imageParagraph(path.resolve(MD_DIR, tk.src));
+      if (pic) children.push(pic);
+      children.push(new Paragraph({
+        alignment: AlignmentType.CENTER,
+        spacing: { before: 20, after: 220 },
+        children: inline(tk.alt, { size: 18, color: "595959" }),
+      }));
+      continue;
+    }
     if (tk.t === "h") {
       if (tk.level === 1) {
         children.push(new Paragraph({
@@ -139,6 +240,16 @@ function build(tokens, numRefs) {
         children: inline(tk.text),
       }));
     } else if (tk.t === "code") {
+      if (tk.lang === "mermaid") {
+        // 报告里不让贴代码块：若已用 render_uml.py 出过图，这里换成图片
+        mermaidNo += 1;
+        const pic = imageParagraph(path.join(MD_DIR, "figs", `mermaid_${mermaidNo}.png`));
+        if (pic) {
+          children.push(pic);
+          continue;
+        }
+        console.warn(`[warn] 缺 figs/mermaid_${mermaidNo}.png，按代码块原样输出`);
+      }
       tk.lines.forEach((ln, idx) => {
         children.push(new Paragraph({
           spacing: { before: idx === 0 ? 80 : 0, after: idx === tk.lines.length - 1 ? 120 : 0, line: 240 },
@@ -207,6 +318,7 @@ function main() {
     console.error("用法: npm run docx -- <输入.md> <输出.docx>");
     process.exit(1);
   }
+  MD_DIR = path.dirname(path.resolve(inPath));
   const { tokens, numRefs } = parse(fs.readFileSync(inPath, "utf8"));
   Packer.toBuffer(build(tokens, numRefs)).then((buf) => {
     fs.writeFileSync(outPath, buf);

@@ -114,3 +114,57 @@ profile.json ──load()──→ Game.profile ──equipped_map()──→ Lo
 - 表现层状态映射集中在 `hud.py:_player_state`：**玩家攻击不再是一张 `charge.png`**，而是 `_attack_frame()` 按 `frame_data.json` 每招的 `anim` 三段区间、用「阶段 + 段内进度」算出具体帧（`atk_00..59` 一套 60 帧原生左向素材，朝右翻转）；站立用 `idle`/`idle_l`、跑动按 facing 取 `run`/`run_l` 各 24 帧（自带朝向）、敌人 `stun` 用 `block`；素材键登记在 `assets.py:PLAYER_FILES`。[确认]
 - `Assets` 同步预加载全部素材，当前规模（31 项）可接受；没有异步/分包机制（assets.py:78-88）。[确认]
 - 无存档、设置持久化、网络、热更新或 Mod 机制（见 SYSTEMS.md 批次 3/4）。[确认]
+
+## 六、手势输入的 MVP 分层（2026-12-07，Stage 1–3）
+
+手势链路是整个工程里最接近标准 MVP 的一段，也是「前后端替换」这条课程要求的落点。
+
+```text
+Model（后端，只吐数据）
+  HandSource 协议：start() / stop() / poll() -> HandFrame
+    ├─ mp_geometric   HandLandmarker + 3D world（现役，采集数据定阈值）
+    ├─ mp_gesture     Gesture Recognizer 预训练模型（同一接口，F7 切换）
+    └─ keyboard       键盘 / 手柄（原有 InputManager，不走摄像头）
+        │  HandFrame：每只手 side + 21 点 2D + 21 点 world + 可选模型标签
+        ▼
+Presenter（逻辑，全部动作规则）
+  features.ensure_frame()        关键点 → 派生量（复用 gesture/shapes.py）
+  recognizers/                  静态手型 / 上挥(跳跃) / 旧拍手 / 动态单手横甩
+  arbitrator.ActionArbitrator   优先级 · 冷却 · 按住重复 · 屏蔽规则 · 被拒原因
+        │  ActionFrame：events + held + rejected
+        ▼
+View（前端，只消费动作）
+  游戏窗口（pygame）  /  Debug HUD（第二前端）
+```
+
+要点：
+
+1. **后端不认识动作**：`HandFrame` 里只有关键点、标签和可选派生量，没有「走」「大招」。
+2. **规则只有一处**：判据在识别器，时序策略在仲裁器；`gesture/mapping.py` 退化为兼容门面。
+3. **可解释**：仲裁器把每个被拒候选与原因写进 `ActionFrame.rejected`，HUD 直接显示。
+4. **可验证**：重构前后离线验证数字完全一致（握拳 96/4/6、比耶 97/0/5、手面朝下 44/0/28），
+   `tools/presenter_test.py` 32 项钉住仲裁规则，`tools/source_test.py` 14 项钉住后端替换。
+
+### Stage 2：拆掉两个 God Object（2026-12-07，纯搬运）
+
+| 拆分前 | 拆分后 |
+| --- | --- |
+| `hud.py` 2044 行（`BarFx` + `Camera` + `Renderer`） | `view/theme.py`（配色与字体）、`view/parallax.py`、`view/bar_fx.py`、`view/camera.py`、`view/renderer.py`（装配）+ `view/painters/{effects,world,actors,boss,hud}.py` 五个绘制器 |
+| `app.py` 1978 行（`Game` 单类） | `app.py` 317 行（装配）+ `game/{loop,step,render,menus,menu_render,feedback,perks,boss,feel}.py` 九个流程混入类 + `game/constants.py`、`game/feel_param.py` |
+
+`hud.py` 保留为兼容入口（`from .hud import Renderer, Camera, BarFx, GOLD, load_font` 仍可用）。
+拆分由脚本完成：按方法名分组、用 symtable 推导每个新模块的 import、保留注释与装饰器，
+**判据与逻辑一行未改**——16 套验收测试拆分前后全部通过。
+
+### Stage 3：第二个后端（2026-12-07）
+
+`model/mp_gesture.py` 用 MediaPipe Gesture Recognizer（`models/gesture_recognizer.task`，8.4 MB）
+实现同一个 `HandSource` 协议；`model/sources.py` 是工厂，`PoseService.switch_source()`（F7）
+在运行时切换。`StaticGestureRecognizer` 增加 `static_backend`（`auto` / `label` / `geometry`）：
+`auto` 下后端给了标签就用标签，否则退回几何判据——**换后端不需要改识别器**。
+
+模型没有「上挥」「横甩」这类标签，这两类动作仍然由 Presenter 用关键点时序算，
+换后端不影响它们。
+
+⚠ 仍待办：`view/renderer.py` 的 `Renderer` 与各 `Painter` 是混入关系（共享 `self`），
+UML 上是「组合 + 继承」混合；`Game` 同理。报告里按「职责分散到多个类」陈述即可。

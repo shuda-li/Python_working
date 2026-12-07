@@ -39,47 +39,64 @@
 
 ```
 TRAE_WORK_data_YingGe/
+├─ 启动.bat                     交互式启动器：1 键盘 / 2 手势 / 3 环境自检（也可 start.bat pose|key|check）
+├─ 启动游戏.bat                 等于「启动.bat key」，双击直接进键盘模式
+├─ 启动手势模式.bat             等于「启动.bat pose」，双击直接进手势模式
+├─ requirements.txt             / -pose（摄像头与 MediaPipe）/ -dev（测试与文档）三套依赖
 ├─ drumbeat-m0/                 游戏工程（Python + pygame）
-│  ├─ run.py                    开发运行入口
-│  ├─ build.ps1                 PyInstaller 打包脚本
+│  ├─ run.py                    开发运行入口（--pose 开手势，--key 键盘）
+│  ├─ build.ps1                 PyInstaller 打包脚本（产物 dist/，属可再生产物，按需重建）
 │  ├─ 踏鼓M0.spec               PyInstaller 规格文件
-│  ├─ drumbeat/                 游戏代码包
+│  ├─ drumbeat/                 游戏代码包（MVP 三层：model → presenter → view/game）
+│  │  ├─ model/                 输入源抽象：hand_source 契约、mp_geometric、mp_gesture、sources
+│  │  ├─ presenter/             动作呈现层：features → recognizers → pipeline → arbitrator
+│  │  │  └─ recognizers/        单动作识别器：上挥 lift / 横甩 swipe / 拍手 clap（旧，默认关）/ 静态手型
+│  │  ├─ gesture/               手势采集与参数：tracker、service（帧缓存）、params、mapping、preview
+│  │  ├─ view/                  渲染层：renderer、camera、painters/、bar_fx、parallax、theme
+│  │  ├─ game/                  对局层：loop、step、menus、menu_render、render、feel、perks、feedback
 │  │  ├─ app.py                 主循环与运行时装配（含调试/手感面板、日志导出）
-│  │  ├─ audio.py               音频时钟与混音引擎（含无设备降级）
-│  │  ├─ synth.py               程序化锣鼓合成（六件乐器 + 反馈音）
-│  │  ├─ tempo.py               分层离散换板与鼓点前瞻调度
-│  │  ├─ judgement.py           合拍判定核心（按键帧锚点）
-│  │  ├─ motion.py              固定步长运动与 AABB 碰撞
-│  │  ├─ combat.py              帧数据战斗状态机与对击弹反
-│  │  ├─ energy.py              鼓劲槽与满堂彩
-│  │  ├─ level.py               关卡分区、地形、障碍、机关与敌人
-│  │  ├─ beatgeo.py            节拍联动地形（按拍实体化 / 开合 / 预警 / 淡出）
-│  │  ├─ items.py              装备词条表、Loadout 汇总与 cap 截断、掉落抽奖
-│  │  ├─ profile.py            玩家档案（持有 / 搭配 / 保底计数，原子写 + 迁移）
-│  │  ├─ inputs.py              统一输入抽象层
-│  │  ├─ hud.py                 渲染、HUD、节拍可视化、调试/手感面板
-│  │  ├─ config.py              数据加载与全局常量
-│  │  └─ data/                  10 张数据表（JSON）
-│  ├─ assets/                   像素素材（角色/敌人/环境/UI）
-│  │  ├─ characters/player/     玩家：atk_00..59（左向攻击 60 帧，三段连招）、run_r_0..23 / run_l_0..23（左右跑动各 24 帧）、idle、crouch、charge、jump、death
-│  │  ├─ characters/enemy/      敌人：idle、walk、attack1、attack2、block、defeat_0..2
-│  │  ├─ environment/           天空、云朵、远景层、前景层、ground_tile、level_map
-│  │  ├─ ui/                    胜负结算图
-│  │  └─ manifest.json          素材清单（尺寸、抠图色、缩放倍率、调色板）
-│  └─ tools/
-│     ├─ smoke_test.py         无窗口冒烟测试（核心链路 + 面板自检）
-│     └─ preview.py            渲染预览：无窗口跑一段并存 PNG，便于验收美术与镜头
+│  │  ├─ motion.py              固定步长运动与 AABB 碰撞（含左右硬边界钳位）
+│  │  ├─ combat.py              帧数据战斗状态机、对击弹反、空中出招判定盒
+│  │  ├─ boss.py / boss_art.py  灯笼 Boss 行为与美术装配
+│  │  ├─ level.py / beatgeo.py  关卡地形、障碍机关、节拍联动地形
+│  │  ├─ energy.py / judgement.py / tempo.py / synth.py / audio.py   鼓劲、合拍判定、换板、合成、时钟
+│  │  ├─ items.py / profile.py / records.py   装备词条、玩家档案、成绩记录
+│  │  ├─ inputs.py / hud.py / config.py       输入抽象、HUD 与面板、数据加载
+│  │  └─ data/                  12 张数据表（JSON）
+│  ├─ assets/                   像素素材（角色/敌人/环境/UI + manifest.json）
+│  ├─ models/                   手势识别模型（gesture_recognizer.task，运行时必需，勿删）
+│  ├─ logs/                     手势轨迹 jsonl（本地调参数据，不入库）
+│  └─ tools/                    41 个无窗口脚本（测试 / 预览 / 手势数据 / 汇报，见下）
 ├─ docs/                        全部文档
-│  ├─ 策划案/                    游戏策划案（md / json / docx）、豆包像素提示词套件、第 8 小组策划案
-│  ├─ 设计文档/                  详细设计文档、合拍判定与节拍表、ADR-001、英歌融合方案、早期玩法设计
+│  ├─ agent/                    面向 AI 协作的工程文档：ARCHITECTURE / SYSTEMS / GESTURE_INPUT /
+│  │                           PROJECT_OVERVIEW / ENTRYPOINTS / UI_LAYOUT / BOSS_SYSTEM / GLOSSARY 等
+│  ├─ 设计文档/                  详细设计、合拍判定与节拍表、ADR-001、英歌融合方案、手势击鼓开发手册
+│  ├─ 策划案/                    游戏策划案（md / json / docx）、豆包像素提示词套件
 │  ├─ 进度与验收/                项目进度.md、M0 任务清单、M0 开发状态、美术素材需求清单
+│  ├─ 汇报/                      汇报稿、口播稿、项目 PPT、report_draft.md、shots/ 截图
 │  └─ screenshots/              画面预览截图（README 展示用，可由 preview.py 重新生成）
-├─ art-source/picture/          原始素材包（AI 生成，品红底，体积过大不入库）
-├─ archive/                     历史归档（初版横版跑酷策划案、原稿备份、gesture-udp-legacy 旧手势方案）
-├─ tools/                       离线工具（美术处理 / 文档构建，均不进游戏包）
-│  ├─ art/                      美术处理：抠图、分帧、锚点对齐（make_*_frames.py、refine_edges.py）
-│  └─ docsbuild/                文档构建（md2docx.js / build_ppt.js + package.json）
+├─ archive/                     历史归档
+│  ├─ gesture-udp-legacy/       旧 UDP 手势方案
+│  ├─ side-scroll-parkour-gdd/  初版横版跑酷策划案
+│  ├─ 原稿备份.docx
+│  └─ stale-20261207/           2026-12-07 整理时移出的过期文件（旧 crash.log、空壳 playtest_log.csv）
+├─ output/                      实机试玩日志与截帧（约 170MB，含摄像头画面 → 本地保留，不入库）
+├─ 提交/                        课程提交包（本地，不入库）
+│  └─ 第8组-踏鼓/                code/ + demo.mp4 + report.pdf，另有同名 .zip
+├─ art-source/                  原始素材包（AI 生成，品红底）
+└─ tools/                       离线工具（不进游戏包）
+   ├─ art/                      美术处理：抠图、分帧、锚点对齐（make_*_frames.py、refine_edges.py）
+   └─ docsbuild/                文档构建（md2docx.js / build_ppt.js + package.json）
 ```
+
+`drumbeat-m0/tools/` 按用途分四类，新增脚本请对号入座：
+
+| 类别 | 脚本 |
+|---|---|
+| 回归测试（`*_test.py`，约 22 套） | `smoke_test`（冒烟）、`gesture_test`、`presenter_test`、`source_test`、`pose_bridge_test`、`air_attack_test`、`attack_anim_test`、`beat_geo_test`、`boss_test`、`boss_shield_test`、`obstacle_boss_test`、`items_test`、`records_menu_test`、`zone_test`、`trap_test`、`gameplay_update_test`、`ui_test`、`run_frames_test`、`camera_feel_test`、`bar_fx_test`、`verify_explosion_shake`、`update_1125_test` |
+| 预览出图（`*_preview.py`） | `preview`（主预览，可出到任意目录）、`attack_/beat_/camera_/items_/run_/trap_/zone_preview`、`parallax_exp`、`preview_1125` |
+| 手势数据闭环 | `gesture_collect`（引导采集）、`gesture_analyze`（阈值分析）、`gesture_verify`（离线校验）、`dynamic_verify`（真实流水线回放）、`swipe_sweep`（横甩扫参）、`gesture_replay`、`gesture_trace` |
+| 汇报与性能 | `report_shots`（离屏截图）、`perf_stable`（帧率稳定性） |
 
 ---
 
@@ -113,7 +130,7 @@ python run.py
 
 ### 3. 手势控制模式（可选，需要摄像头）
 
-用摄像头隔空操作：**右手向右移＝往右走，左手向左移＝往左走，手回中间＝停，双手上扬＝起跳，单手（或双手）向下压＝下蹲，单手握拳＝出槌，双手握拳＝满堂彩**；走位与出招可以并发（边走边出槌）。
+用摄像头隔空操作：**右手向右移＝往右走，左手向左移＝往左走，手回中间＝停，双手快速上甩＝起跳（看向上速度，慢慢举高不算），单手（或双手）向下压＝下蹲，单手握拳＝出槌，双手握拳＝满堂彩**；走位与出招可以并发（边走边出槌）。
 
 ```bash
 # 一次性装手势依赖（比键盘模式多 mediapipe / opencv / matplotlib）

@@ -38,6 +38,7 @@
 ### 运动与碰撞
 
 - 职责：固定步长 1/120s 的横版移动、AABB 碰撞、跳跃/二段跳、抢步、矮子步与坑洞死亡。
+- 地图左右硬边界：`Level.left_wall/right_wall` 取地面地形最外沿（不写死坐标），`PlayerBody._clamp_world_x` 在水平移动后把角色钳在界内并清零朝墙速度。否则走出地图两端就是无提示掉进虚空（`fall_death_y`）必死——属于设计缺陷，已修。回归见 `tools/smoke_test.py` 的「地图左右边界」一节（贴边跑 3 秒 + 一次朝墙抢步）。
 - 入口：`drumbeat-m0/drumbeat/motion.py:134`（`PlayerBody.step`），由 `Game._step`（app.py:333）调用。
 - 核心类与方法：`Rect`（motion.py:16；`overlaps` L38）；`PlayerBody`（motion.py:43；`step` L134、`aabb` L79、`request_jump` L95、`request_dash` L98、`take_damage` L110、`respawn` L120、`_move_and_collide` L216）
 - 依赖：`config.DATA.motion/assist/combat`；`level.solid_rects` / `platform_rects` / `world`；被 `combat`（hitbox）与渲染层使用。[确认]
@@ -97,6 +98,8 @@
 - 入口：`Game._handle_input`（app.py:265）→ `PlayerCombat.press_attack`（combat.py:121）；`Game._step`（app.py:335）→ `PlayerCombat.update`（combat.py:172）；`F` → `release_finisher`（combat.py:244）。
 - 核心类与方法：`PlayerCombat`（combat.py:24；`press_attack` L121、`update` L172、`_resolve_hits` L213、`_resolve_aoe` L231、`release_finisher` L244、`can_cancel` L46）；`DrumEnergy`（energy.py:13；`add_run` L32、`add_hit` L38、`add_parry` L47、`can_finish` L70、`finisher_damage` L77）；`_durs`（combat.py:14）；`GRADE_MULT`（combat.py:21）
 - 技能选择：地面按 J → `atk_g1`（`next` 连到 g2/g3）；空中 → `atk_a1`（→ a2 → dive）；空中按 S+J → `dive`；`parry` 条目仅作数据占位，实际对击走 `_find_parry_target`。[确认]
+- 空中出招（2026-12-07 用户要求：跳起来也要能触发攻击、要能对空）：起手时若 `not player.on_ground` 且招式属 `atk_a1/atk_a2`，置 `PlayerCombat.air_attack`，`hitbox()` 改为**跟着角色走**的加高盒（下缘 y−0.4、高 `player.height+1.3`，即头顶再往上 0.9），所以能吃到悬浮的灯笼主体与半高目标；一旦起手就定住，中途落地不会让判定盒缩回地面。站立盒保持原样（y+0.3、0.8×身高），因此「站立够不着悬浮目标、必须跳」的设计不变。[确认]
+- 空中不吃「过早按键」惩罚：`press_attack` 里 12 帧破绽只在地面判（`if player.on_ground`），否则跳起来躲招时按键会被吃掉，手感就是「空中打不了」。[确认]
 - 对击：扫描 `state=="startup"`、距离≤3.2、剩余前摇≤100ms 的敌人；成功 `stun(1.2s)` 并按 perfect/good 加鼓劲；过早按键进入 12 帧破绽（combat.py:104-150）。[确认]
 - 伤害计算：`伤害 = frame_data.damage × GRADE_MULT`（perfect 1.5 / good 1.3 / off 1.0），在 `_resolve_hits` 命中时结算（combat.py:216-221）；劈山落地后 `_resolve_aoe` 以半径 2.5 再结算（combat.py:231-241）。[确认]
 - 数值位置：招式帧/伤害/`next` 在 `data/frame_data.json`；玩家 hp 100、对击窗口 100ms、弹反眩晕 1200ms、鼓劲 100、命中 +3、疾行 6/s、脱战 3s 后 2/s 衰减、满堂彩 200 基础伤害在 `data/feel_params.json`。[确认]

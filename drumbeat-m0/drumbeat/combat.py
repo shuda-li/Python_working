@@ -53,6 +53,7 @@ class PlayerCombat:
         self.hit_set: set[int] = set()
         self.land_t: float | None = None
         self.aoe_done = False
+        self.air_attack = False       # 这一招是「凌空挥槌」：起手时在空中，判定盒跟着角色走
         self.lock_t = 0.0            # 对击失败破绽
         self.hit_count = 0
         self.hit_count_t = 0.0
@@ -83,9 +84,19 @@ class PlayerCombat:
         if self.attack_id == "dive":
             reach = float(DATA.attacks["dive"].get("aoe_radius_units", 2.5))
             return Rect(player.x - reach, player.y, reach * 2, player.height + 0.5)
+        if self.air_attack:
+            # 凌空挥槌（2026-12-07 用户要求：跳起来也要能出招、要能对空）：
+            # 判定盒跟着角色走，比站立时**往上多给 0.9**（够得着悬浮的灯笼主体和
+            # 高处的目标），**往下多给 0.4**（下落途中能劈到刚离地的目标）。
+            # 起手瞬间就定住「空中盒」，不会因为中途落地而让判定盒突然缩回地面。
+            bottom = player.y - 0.4
+            height = player.height + 1.3
+        else:
+            bottom = player.y + 0.3
+            height = player.height * 0.8
         if player.facing > 0:
-            return Rect(player.x + 0.2, player.y + 0.3, reach, player.height * 0.8)
-        return Rect(player.x - 0.2 - reach, player.y + 0.3, reach, player.height * 0.8)
+            return Rect(player.x + 0.2, bottom, reach, height)
+        return Rect(player.x - 0.2 - reach, bottom, reach, height)
 
     def _phase_of(self, player) -> str:
         if self.attack_id is None:
@@ -113,6 +124,7 @@ class PlayerCombat:
         self.hit_set = set()
         self.land_t = None
         self.aoe_done = False
+        self.air_attack = (not player.on_ground) and attack_id in ("atk_a1", "atk_a2")
         self.grade = None
         self.dt_ms = 0.0
         self.phase = "startup"
@@ -212,16 +224,19 @@ class PlayerCombat:
                        "hitstop_ms": float(DATA.assist["hitstop_max_ms"]), "sfx": "parry"})
             return ev
 
-        # 过早按键：进入对击后摇，暴露破绽
-        for e in level.enemies:
-            if e.dead or e.state != "startup":
-                continue
-            if abs(player.x - e.x) > 3.2:
-                continue
-            if 0.0 <= (e.startup_s - e.t) <= window * 3.0:
-                self.lock_t = float(DATA.combat["parry_fail_penalty_f"]) * FRAME_MS / 1000.0
-                ev.update({"parry_fail": True, "sfx": "off"})
-                return ev
+        # 过早按键：进入对击后摇，暴露破绽。
+        # **空中不判这条惩罚**：跳起来躲招时本来就没法「对击」，被吃掉按键只会让人
+        # 觉得「跳起来打不了」（2026-12-07 用户要求：空中状态也要能触发攻击）。
+        if player.on_ground:
+            for e in level.enemies:
+                if e.dead or e.state != "startup":
+                    continue
+                if abs(player.x - e.x) > 3.2:
+                    continue
+                if 0.0 <= (e.startup_s - e.t) <= window * 3.0:
+                    self.lock_t = float(DATA.combat["parry_fail_penalty_f"]) * FRAME_MS / 1000.0
+                    ev.update({"parry_fail": True, "sfx": "off"})
+                    return ev
 
         if self.attack_id is not None:
             if self.can_cancel():

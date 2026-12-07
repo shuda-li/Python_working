@@ -1,18 +1,15 @@
-"""离线回放一局手势日志，用来看「按当前参数会不会触发下蹲」。
+"""回放一局手势日志（v2），用**当前参数**重新判定，看会触发什么。
 
-用法：
-    python tools/gesture_replay.py                 # 回放最新一局
-    python tools/gesture_replay.py logs/xxx.jsonl
-    python tools/gesture_replay.py --since 60 --until 120
+和 `gesture_verify.py` 的区别：verify 回放的是采集日志（有动作标签，能算命中率）；
+这里回放的是实际对局日志（没有标签），回答的是「这一局里，如果换成新阈值会怎样」。
 
-日志里存的是「相对当时原点的 dx/dy」，没有原始坐标。回放时以 (320, 300) 为原点
-反推手掌位置，等价于把整段轨迹整体平移——只要那一局原点没漂过（旧版基本都没漂），
-位移量就是真实的。所以它适合回答「这段动作在新逻辑下会不会触发」。
+日志里存的是**原始四指比值**而不是判定结果，所以换阈值不用重跑一局。
+旧版（v1，存 dx/dy 位移）日志在手型方案下已经没有意义，会直接报错提示。
 
-输出三段：
-1. 前 5 秒原点收敛过程（press 从多大收敛到 0）
-2. 收敛后的 press 分布 —— 这才是「按下去有多深」的真实值
-3. 下蹲触发次数与持续时长
+用法（在 drumbeat-m0 目录下）：
+    python tools/gesture_replay.py                      # 回放最新一局
+    python tools/gesture_replay.py logs/gesture-xxx.jsonl
+    python tools/gesture_replay.py logs/gesture-xxx.jsonl --th 1.05 --enter 100
 """
 from __future__ import annotations
 
@@ -23,14 +20,12 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from drumbeat.gesture import shapes  # noqa: E402
 from drumbeat.gesture.mapping import HandPose, PoseMapper, PoseSample  # noqa: E402
 from drumbeat.gesture.params import load_params  # noqa: E402
 
-BASE_X, BASE_Y = 320.0, 300.0
-
 
 def latest_log() -> str:
-    """取最新一局「有样本」的日志：空日志（只写了个表头就退出）要跳过。"""
     files = sorted(glob.glob(os.path.join("logs", "gesture-*.jsonl")), reverse=True)
     for f in files:
         if os.path.getsize(f) > 1024:
@@ -40,116 +35,94 @@ def latest_log() -> str:
     raise SystemExit("logs/ 下没有 gesture-*.jsonl，先跑一局手势模式")
 
 
-def load_rows(path: str) -> list[dict]:
-    rows = []
-    for line in open(path, encoding="utf-8"):
-        try:
-            d = json.loads(line)
-        except Exception:
-            continue
-        if d.get("type"):
-            continue
-        rows.append(d)
-    return rows
+def load_rows(path: str) -> tuple[dict, list[dict]]:
+    meta: dict = {}
+    rows: list[dict] = []
+    with open(path, encoding="utf-8") as f:
+        for line in f:
+            try:
+                d = json.loads(line)
+            except Exception:
+                continue
+            if d.get("type") == "meta":
+                meta = d
+            else:
+                rows.append(d)
+    return meta, rows
 
 
-def to_sample(row: dict) -> PoseSample:
+def to_sample(row: dict, th: float, mf: int) -> PoseSample:
     hands: dict[str, HandPose] = {}
-    n = row.get("n", 0)
     for side, key in (("left", "l"), ("right", "r")):
-        if n == 0:
-            break
-        dx, dy = row[key][0], row[key][1]
-        fist = row[key][2] == 1
-        if n == 1 and dx == 0.0 and dy == 0.0 and not fist:
-            continue          # 单手帧分不清是哪只，跳过空的那条
-        hands[side] = HandPose(side, BASE_X + dx, BASE_Y - dy, fist)
-    return PoseSample(t=row["t"], hands=hands, frame_w=640, frame_h=480)
+        v = row.get(key)
+        if not isinstance(v, list) or len(v) < 4:
+            continue
+        ratios = [float(x) for x in v[:4]]
+        has_3d = bool(v[4]) if len(v) > 4 else True
+        hands[side] = HandPose(
+            side=side, x=320.0, y=300.0,
+            fist=shapes.is_fist(ratios, th, mf),
+            fist_ratio=sum(ratios) / 4.0,
+            ratios=ratios, has_3d=has_3d,
+        )
+    return PoseSample(t=row["t"], hands=hands)
 
 
 def main(argv: list[str]) -> int:
     path = ""
-    since, until = 0.0, 1e9
-    thr_override = None
-    rest = []
+    overrides: dict[str, float] = {}
     i = 0
     while i < len(argv):
         a = argv[i]
-        if a == "--since":
-            since = float(argv[i + 1]); i += 2
-        elif a == "--until":
-            until = float(argv[i + 1]); i += 2
-        elif a == "--thr":
-            thr_override = float(argv[i + 1]); i += 2
+        if a == "--th":
+            overrides["fist_ratio_threshold"] = float(argv[i + 1]); i += 2
+        elif a == "--exit-th":
+            overrides["fist_exit_ratio_threshold"] = float(argv[i + 1]); i += 2
+        elif a == "--enter":
+            overrides["fist_enter_ms"] = float(argv[i + 1]); i += 2
         elif a.startswith("-"):
             raise SystemExit(f"未知参数 {a}")
         else:
             path = a; i += 1
     path = path or latest_log()
-    rows = [r for r in load_rows(path) if since <= r["t"] <= until]
+    meta, rows = load_rows(path)
     if not rows:
-        raise SystemExit("指定区间内没有样本")
+        raise SystemExit("日志里没有样本")
+    if meta.get("v") != 2:
+        raise SystemExit("[err] 这是旧版位移日志（v1），手型方案下无法回放。"
+                         "请用 --pose 重新跑一局生成 v2 日志。")
 
     p = load_params()
-    if thr_override is not None:
-        p["crouch_down_px"] = thr_override
+    p.update(overrides)
+    th = float(p["fist_ratio_threshold"])
+    mf = int(p["fist_min_fingers"])
     m = PoseMapper(p)
-    thr = float(p["crouch_down_px"])
 
-    presses: list[float] = []
-    warm: list[tuple[float, float]] = []      # 手刚进画面那一小段，用来看原点收敛
-    onsets: list[float] = []
-    seg_start = True
-    hold_s = 0.0
-    run_s = 0.0
-    prev = False
+    walk = {"left": 0.0, "right": 0.0}
+    both = 0.0
+    counts: dict[str, int] = {}
     prev_t = rows[0]["t"]
-
     for row in rows:
-        m.feed(to_sample(row))
-        d = m.debug
+        for ev in m.feed(to_sample(row, th, mf)):
+            counts[ev.action] = counts.get(ev.action, 0) + 1
         dt = max(0.0, row["t"] - prev_t)
         prev_t = row["t"]
-        if d["hands"]:
-            presses.append(float(d["press"]))
-            if seg_start or (warm and len(warm) % 7 != 0):
-                warm.append((row["t"], float(d["press"])))
-            seg_start = False
-        else:
-            seg_start = True
-        on = bool(d.get("crouch"))
-        if on and not prev:
-            onsets.append(row["t"])
-        if on:
-            run_s += dt
-            hold_s += dt
-        else:
-            run_s = 0.0
-        prev = on
+        if m.debug.get("held_left"):
+            walk["left"] += dt
+        if m.debug.get("held_right"):
+            walk["right"] += dt
+        if m.debug.get("both_fist"):
+            both += dt
 
-    def q(v: list[float], f: float) -> float:
-        if not v:
-            return 0.0
-        s = sorted(v)
-        return s[min(len(s) - 1, int(len(s) * f))]
-
-    print(f"回放 {os.path.basename(path)}  样本 {len(rows)}  时长 {rows[-1]['t'] - rows[0]['t']:.0f}s")
-    print(f"下蹲阈值 {thr:.0f}px（{p.get('crouch_hands')} 手，确认窗 {p.get('crouch_confirm_ms')}ms）\n")
-
-    print("① 手刚进画面时 press 的走向（应快速收敛到 0 附近，而不是卡在 -160）")
-    shown = warm[:10] + ([("…", 0.0)] if len(warm) > 10 else [])
-    for t, pr in shown:
-        print(f"   t={t:>7}s  press={pr:+7.1f}" if t != "…" else "   …")
-    print("\n② 收敛后 press 分布（正=手在原点下方）")
-    print(f"   p50 {q(presses, .5):+6.0f}   p75 {q(presses, .75):+6.0f}   "
-          f"p90 {q(presses, .90):+6.0f}   p99 {q(presses, .99):+6.0f}   max {max(presses or [0]):+6.0f}")
-    over = sum(1 for v in presses if v >= thr)
-    print(f"   过线(≥{thr:.0f}) 帧 {over}/{len(presses)} = {over / max(1, len(presses)) * 100:.1f}%")
-    print(f"\n③ 下蹲触发 {len(onsets)} 次，累计蹲住 {hold_s:.1f}s")
-    if onsets:
-        print("   触发时刻：" + "  ".join(f"{t:.1f}s" for t in onsets[:12]))
-    else:
-        print("   一次都没触发 —— 要么这段区间没做下压动作，要么参数仍不合适")
+    dur = rows[-1]["t"] - rows[0]["t"]
+    print(f"回放 {os.path.basename(path)}  样本 {len(rows)}  时长 {dur:.0f}s")
+    print(f"参数 比值<{th} ×{mf}指  进入{p['fist_enter_ms']:.0f}ms  "
+          f"退出阈值{p['fist_exit_ratio_threshold']}  退出{p['fist_exit_ms']:.0f}ms\n")
+    print(f"向左走 {walk['left']:.1f}s   向右走 {walk['right']:.1f}s   双拳 {both:.1f}s")
+    print("触发动作：" + ("  ".join(f"{k}×{v}" for k, v in counts.items()) or "无"))
+    if not counts and walk["left"] + walk["right"] < 1.0:
+        print("\n这一局几乎什么都没触发 —— 要么没做握拳动作，要么握得太松。"
+              "\n对照预览窗的松紧条：条没过刻度线就是没握够。")
     return 0
 
 

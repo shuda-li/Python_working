@@ -202,13 +202,16 @@ class PoseTracker(threading.Thread):
 
     # ------------------------------------------------------------------ 取样
     def _build_sample(self, res, w: int, h: int, ts: float):
+        from . import shapes
         from .mapping import HandPose, PoseSample
 
         hands: dict[str, HandPose] = {}
         p = self.p
-        threshold = float(p.get("fist_ratio_threshold", 1.45))
-        min_fingers = int(p.get("fist_min_fingers", 3))
+        threshold = float(p.get("fist_ratio_threshold", 1.15))
+        min_fingers = int(p.get("fist_min_fingers", 4))
+        use_3d = bool(p.get("fist_use_3d", True))
         swap = bool(p.get("swap_hands", False))
+        worlds = getattr(res, "hand_world_landmarks", []) or []
         for i, lms in enumerate(getattr(res, "hand_landmarks", []) or []):
             if len(lms) < 21:
                 continue
@@ -222,27 +225,43 @@ class PoseTracker(threading.Thread):
                 side = "left" if label == "right" else "right"
             if side in hands:
                 continue                      # 同一侧重复检测：保留第一个
-            pts = [(float(lm.x) * w, float(lm.y) * h) for lm in lms]
-            px = sum(pts[k][0] for k in PALM_IDX) / len(PALM_IDX)
-            py = sum(pts[k][1] for k in PALM_IDX) / len(PALM_IDX)
-            wx, wy = pts[WRIST]
-            ratios = []
-            curled = 0
-            for mcp, tip in FINGERS:
-                mx, my = pts[mcp]
-                tx, ty = pts[tip]
-                d_mcp = ((mx - wx) ** 2 + (my - wy) ** 2) ** 0.5
-                d_tip = ((tx - wx) ** 2 + (ty - wy) ** 2) ** 0.5
-                r = d_tip / max(1e-6, d_mcp)
-                ratios.append(r)
-                if r < threshold:
-                    curled += 1
+            lm = [(float(q.x), float(q.y), float(q.z)) for q in lms]
+            px = sum(lm[k][0] for k in PALM_IDX) / len(PALM_IDX) * w
+            py = sum(lm[k][1] for k in PALM_IDX) / len(PALM_IDX) * h
+
+            # 3D world（米制真实形状，视角无关）优先；拿不到才退回 2D 投影。
+            # 注意是 hand_world_landmarks，不是 world_landmarks——后者是 2D 归一点带 z，
+            # 第一次接的时候用错过，两者在手转向摄像头时结论完全相反。
+            world = None
+            if i < len(worlds) and len(worlds[i]) >= 21:
+                world = [(float(q.x), float(q.y), float(q.z)) for q in worlds[i]]
+            ratios = shapes.ratios_3d(world) if (use_3d and world) else None
+            has_3d = ratios is not None
+            if ratios is None:
+                ratios = shapes.ratios_2d(lm, w, h)
+            angles = shapes.curl_angles_3d(world) or []
+            ny = shapes.palm_normal(world)
+            # 手面朝下用 (ny, |nz|) 二维判据；flip_left 由分析器比较三种约定后定
+            pd = shapes.palm_down_features(world, side,
+                                           bool(p.get("palmdown_flip_left", True)))
             conf = 1.0
             try:
                 conf = float(res.handedness[i][0].score)
             except Exception:
                 pass
-            hands[side] = HandPose(side=side, x=px, y=py, fist=curled >= min_fingers,
-                                   fist_ratio=sum(ratios) / max(1, len(ratios)),
-                                   confidence=conf)
+            hands[side] = HandPose(
+                side=side, x=px, y=py,
+                fist=shapes.is_fist(ratios, threshold, min_fingers),
+                fist_ratio=sum(ratios) / max(1, len(ratios)),
+                confidence=conf,
+                ratios=list(ratios),
+                has_3d=has_3d,
+                angles=list(angles),
+                normal_y=None if ny is None else ny[1],
+                palm_down=pd,
+                # 原始观测一并带上：Presenter 层的 HandFrame 契约以关键点为准，
+                # 派生量只是「允许后端预计算」，缺了也能由 presenter.features 补齐。
+                lm=lm,
+                world=world,
+            )
         return PoseSample(t=ts, hands=hands, frame_w=int(w), frame_h=int(h))

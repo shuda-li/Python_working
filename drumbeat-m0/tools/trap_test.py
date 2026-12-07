@@ -104,14 +104,16 @@ def main() -> int:
 
     # 站在炸弹正上方：既在感应范围内，也在爆炸盒内
     stand = Rect(b.rect.x + b.rect.w / 2.0 - 0.45, 0.0, 0.9, 1.8)
-    hit = b.update(FIXED_DT, stand)
+    # update 的返回值是 (是否爆炸, 是否命中)，只取命中
+    exploded, hit = b.update(FIXED_DT, stand)
     check("靠近进入引信态", b.state == "fuse" and not hit)
     check("引信态可见", b.visible)
 
     frames = set()
     hit_count = 0
     for _ in range(400):
-        if b.update(FIXED_DT, stand):
+        exploded, hit = b.update(FIXED_DT, stand)
+        if hit:
             hit_count += 1
         frames.add((b.state, b.frame))
     check("经过全部 5 帧", {f for _, f in frames} == {0, 1, 2, 3, 4}, str(sorted(frames)))

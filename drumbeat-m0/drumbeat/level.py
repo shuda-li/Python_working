@@ -536,6 +536,11 @@ class Level:
         self.one_way_rects = [Rect(s["x"], s["y"], s["w"], s["h"]) for s in d["solids"] if s["kind"] == "one_way"]
         self.low_wall_rects = [Rect(s["x"], s["y"], s["w"], s["h"]) for s in d["low_walls"]]
         self.solid_rects = self.ground_rects + self.low_wall_rects
+        # 地图左右硬边界：取地形自身的最外沿。走出边界就是掉进虚空（fall_death_y）必死，
+        # 那是设计缺陷不是玩法，所以运动层会在这里挡墙（见 motion.PlayerBody._clamp_world_x）。
+        terrain = self.ground_rects or self.solid_rects
+        self.left_wall = min((r.left for r in terrain), default=self.start_x - 4.0)
+        self.right_wall = max((r.right for r in terrain), default=self.goal_x + 4.0)
         self.hazard_rects = [Rect(s["x"], s["y"], s["w"], s["h"])
                              for s in d["hazards"] if s.get("kind", "spike") == "spike"]
         # 攀爬梯：{x, y, w, h}，y 为底部、h 为可攀高度

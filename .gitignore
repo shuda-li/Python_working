@@ -20,6 +20,8 @@ crash.log
 output/
 **/playtest_log.csv
 **/playtest_summary.csv
+# 带时间戳的试玩日志（本地手测产物，不入库）
+**/playtest_log_*.csv
 **/play_records.json
 **/play_records.json.tmp
 # 手势轨迹（logs/gesture-*.jsonl 与回看出的 png）属本地调参数据
@@ -74,3 +76,6 @@ Desktop.ini
 # Office 临时文件（Word 打开 docx 时生成的锁文件等）
 ~$*
 *.tmp
+
+# 课程提交包（含大体积 mp4/pdf，指向本地交付，不入库）
+提交/

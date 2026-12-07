@@ -1,7 +1,8 @@
-"""手势映射离线验收：合成姿态样本 → 断言动作语义。
+"""映射器自测：不开摄像头，用合成的手型序列验证状态机。
 
-不需要摄像头、不需要窗口（这也是把映射做成纯函数的原因）：
-`PoseMapper.feed()` 只吃 `PoseSample`，出 `held` 与边沿事件。
+为什么需要它：离线验证（`gesture_verify.py`）只能证明「在采到的那批数据上表现如何」，
+边界情况（刚好卡在保持时间上、手突然离开画面、滞回区间内）必须靠构造序列来钉住。
+这些用例都是「改坏了会立刻发现」的那种。
 
 用法（在 drumbeat-m0 目录下）：
     python tools/gesture_test.py
@@ -11,318 +12,177 @@ from __future__ import annotations
 
 import os
 import sys
-import tempfile
-
-os.environ.setdefault("SDL_VIDEODRIVER", "dummy")
-os.environ.setdefault("SDL_AUDIODRIVER", "dummy")
-os.environ.setdefault("DRUMBEAT_NULL_AUDIO", "1")
-os.environ.setdefault("DRUMBEAT_SAVE_DIR", os.path.join(tempfile.gettempdir(), "drumbeat_test_save"))
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from drumbeat.gesture.mapping import HandPose, PoseMapper, PoseSample  # noqa: E402
 from drumbeat.gesture.params import load_params  # noqa: E402
 
-DT = 1.0 / 30.0
-CX, CY = 320.0, 300.0        # 静息原点
-THR = float(load_params()["crouch_down_px"])   # 下蹲阈值，测试跟着参数走，别写死
-DEEP = THR + 20.0            # 明确的「按下去」
-HALF = THR * 0.5             # 释放线以内
-REL = float(load_params()["crouch_release_px"])
-MID = (THR + REL) / 2.0      # 卡在释放线与阈值之间（测迟滞用）
-W, H = 640, 480
+FIST = [0.82, 0.84, 0.80, 0.90]      # 握紧
+HALF = [1.30, 1.32, 1.26, 1.24]      # 半握（不该触发）
+OPEN = [1.70, 1.85, 1.80, 1.65]      # 张开
+LOOSE = [1.35, 1.40, 1.30, 1.28]     # 握拳后松了一点（滞回区内，应保持）
+THREE = [0.80, 0.85, 1.70, 1.75]     # 只有两指蜷曲（min_fingers=4 时不该触发）
+PEACE = [1.73, 1.87, 1.07, 0.97]     # 比耶（取自采集数据的正样本中位）
+PEACE_LOOSE = [1.45, 1.50, 1.35, 1.40]  # 比耶后手指略松（滞回区内，应保持攻击）
+POINT = [1.72, 0.88, 0.68, 0.81]     # 只伸食指（不该是比耶）
+THREE_UP = [1.73, 1.88, 1.83, 1.32]  # 伸三指（不该是比耶）
+# 手面朝下的 (ny, |nz|)，取自 palmdown 采集数据的分位
+PD_DOWN = (-0.94, 0.32)      # 掌心朝下平放（正样本中位）
+PD_DOWN_LOOSE = (-0.62, 0.62)  # 略歪（滞回区内，应保持）
+PD_SIDE = (-0.70, 0.75)      # 侧立（拇指朝上）：ny 与正样本重叠，靠 |nz| 挡住
+PD_UP = (0.98, 0.16)         # 掌心朝上
+PD_CAM = (-0.46, 0.87)       # 掌心正对摄像头
+PD_RELAXED = (-0.90, 0.36)   # 自然下垂/搭在桌上：物理上就是掌心朝下 → 判据必然命中
 
 _fails: list[str] = []
+_checks = 0
 
 
-def check(name: str, ok: bool, detail: str = "") -> None:
-    if ok:
-        print(f"  [ok] {name}")
+def check(name: str, cond: bool, detail: str = "") -> None:
+    global _checks
+    _checks += 1
+    if cond:
+        print(f"  [ok] {name}" + (f"  ({detail})" if detail else ""))
     else:
+        print(f"  [FAIL] {name}  ({detail})")
         _fails.append(name)
-        print(f"  [FAIL] {name}  {detail}")
 
 
-def hand(side: str, dx: float = 0.0, dy: float = 0.0, fist: bool = False) -> HandPose:
-    """dx 向右为正、dy 向上为正（画面上方）。"""
-    return HandPose(side=side, x=CX + dx, y=CY - dy, fist=fist)
+def hand(side: str, ratios, palm_down=None) -> HandPose:
+    return HandPose(side=side, x=320.0, y=300.0, fist=False,
+                    fist_ratio=sum(ratios) / len(ratios), ratios=list(ratios),
+                    has_3d=True, palm_down=palm_down)
 
 
-def sample(t: float, left: HandPose | None = None, right: HandPose | None = None) -> PoseSample:
-    hands = {}
-    if left is not None:
-        hands["left"] = left
-    if right is not None:
-        hands["right"] = right
-    return PoseSample(t=t, hands=hands, frame_w=W, frame_h=H)
-
-
-class Runner:
-    """按 30fps 连续喂帧的小工具。"""
-
-    def __init__(self, **overrides) -> None:
-        p = load_params()
-        p.update(overrides)
-        self.m = PoseMapper(p)
-        self.t = 0.0
-        self.events: list = []
-
-    def feed(self, seconds: float, right=None, left=None) -> list:
-        """按 30fps 连续喂帧；参数顺序按「右手, 左手」写起来顺一些。"""
-        out = []
-        n = max(1, int(round(seconds / DT)))
-        for _ in range(n):
-            self.t += DT
-            for ev in self.m.feed(sample(self.t, left, right)):
-                out.append(ev)
-                self.events.append(ev)
-        return out
-
-
-def test_walk() -> None:
-    print("· 走位：右手向右 / 左手向左 / 回中停（含迟滞）")
-    r = Runner()
-    r.feed(DT, hand("right"), hand("left"))          # 建立原点
-    ev = r.feed(0.3, hand("right", dx=80), hand("left"))
-    check("右手右移 → 向右走", r.m.held["right"] and not r.m.held["left"], f"held={r.m.held}")
-    # 迟滞：退回到 50px（> rearm 40）仍继续走
-    r.feed(0.2, hand("right", dx=50), hand("left"))
-    check("退回 50px 仍继续走（迟滞）", r.m.held["right"], f"dx={r.m.debug['dx']['right']:.0f}")
-    # 回中 → 停
-    r.feed(0.2, hand("right", dx=20), hand("left"))
-    check("回中 → 停", not r.m.held["right"], f"dx={r.m.debug['dx']['right']:.0f}")
-
-    r2 = Runner()
-    r2.feed(DT, hand("right"), hand("left"))
-    r2.feed(0.3, hand("right"), hand("left", dx=-80))
-    check("左手左移 → 向左走", r2.m.held["left"] and not r2.m.held["right"], f"held={r2.m.held}")
-    # 严格方向：左手向右不算走
-    r2.feed(0.3, hand("right"), hand("left", dx=80))
-    check("严格方向：左手向右不走", not r2.m.held["right"] and not r2.m.held["left"])
-
-
-def test_walk_tiers() -> None:
-    print("· P2 偏移分档：大偏移触发快走档")
-    r = Runner()
-    r.feed(DT, hand("right"), hand("left"))
-    ev = r.feed(0.4, hand("right", dx=170), hand("left"))
-    names = [e.action for e in ev]
-    check("大偏移 → 快走档（dash）", "dash" in names, f"events={names}")
-    check("大偏移仍保持走位", r.m.held["right"])
-
-
-def test_jump_crouch() -> None:
-    print("· 双手上扬起跳 / 双手下压下蹲")
-    r = Runner()
-    r.feed(DT, hand("right"), hand("left"))
-    ev = r.feed(0.2, hand("right", dy=70), hand("left", dy=70))
-    names = [e.action for e in ev]
-    check("双手上扬 → 跳跃只触发一次", names.count("jump") == 1, f"events={names}")
-    check("上扬时 jump 持续按住（可变跳跃高度）", r.m.held["jump"])
-    ev2 = r.feed(0.6, hand("right", dy=70), hand("left", dy=70))
-    check("按住上扬 500ms → 蓄力技", any(e.reason == "charge" for e in ev2),
-          f"events={[e.reason for e in ev2]}")
-    r.feed(0.2, hand("right"), hand("left"))
-    check("放下 → jump 松开", not r.m.held["jump"])
-
-    r2 = Runner()
-    r2.feed(DT, hand("right"), hand("left"))
-    r2.feed(0.2, hand("right", dy=-DEEP), hand("left", dy=-DEEP))
-    check("双手下压 → 下蹲", r2.m.held["down"])
-    r2.feed(0.2, hand("right"), hand("left"))
-    check("抬手 → 站起", not r2.m.held["down"])
-
-    # --- 实测回归：三局 6483 个双手帧里，两手同时过 -45px 的只有 2 帧 ---
-    r4 = Runner()
-    r4.feed(DT, hand("right"), hand("left"))
-    r4.feed(0.25, hand("right", dy=-DEEP), hand("left"))
-    check("单手下压 → 下蹲（实测回归）", r4.m.held["down"],
-          f"press={r4.m.debug['press']:.0f}")
-
-    # 单独考察确认窗本身：关掉 EMA，避免平滑爬升把结论搅浑
-    r5 = Runner(smooth_alpha=1.0)
-    r5.feed(DT, hand("right"), hand("left"))
-    r5.feed(2 * DT, hand("right", dy=-DEEP), hand("left"))
-    check("瞬时下掉 <100ms 不触发下蹲", not r5.m.held["down"])
-    r5.feed(0.2, hand("right", dy=-DEEP), hand("left"))
-    check("持续下压 → 确认窗到点后触发", r5.m.held["down"])
-
-    r6 = Runner()
-    r6.feed(DT, hand("right"), hand("left"))
-    r6.feed(0.25, hand("right", dy=-DEEP), hand("left"))
-    r6.feed(0.2, hand("right", dy=-MID), hand("left"))
-    check("回到释放线以上仍蹲着（迟滞）", r6.m.held["down"])
-    r6.feed(0.2, hand("right", dy=-10), hand("left"))
-    check("抬过释放线 → 站起", not r6.m.held["down"])
-
-    # 原点漂移窗口：旧版 27.5px 会把原点锁死，导致 dy 带恒定正偏差
-    r7 = Runner()
-    r7.feed(DT, hand("right"), hand("left"))
-    r7.feed(8.0, hand("right", dy=45), hand("left", dy=45))   # 手停在比原点高 45px 处
-    check("原点会向自然位漂移（不再锁死在首帧）",
-          r7.m.debug["dy"]["right"] < 30.0, f"dy={r7.m.debug['dy']['right']:.0f}")
-
-    r3 = Runner(crouch_mode="toggle")
-    r3.feed(DT, hand("right"), hand("left"))
-    # 压一下 ≈ 250ms：EMA 爬升约 2 帧 + 确认窗 3 帧，短于这个时长按不出来
-    r3.feed(0.25, hand("right", dy=-DEEP), hand("left", dy=-DEEP))
-    down1 = r3.m.held["down"]
-    r3.feed(0.25, hand("right"), hand("left"))
-    still = r3.m.held["down"]
-    r3.feed(0.25, hand("right", dy=-DEEP), hand("left", dy=-DEEP))
-    down2 = r3.m.held["down"]
-    check("切换模式：压一下蹲、再压一下起", down1 and still and not down2,
-          f"down1={down1} still={still} down2={down2}")
-
-
-def test_attack() -> None:
-    print("· 单拳出槌 / 双拳满堂彩 / 确认窗")
-    r = Runner()
-    r.feed(DT, hand("right"), hand("left"))
-    t0 = r.t
-    ev = r.feed(0.2, hand("right", fist=True), hand("left"))
-    atk = [e for e in ev if e.action == "attack"]
-    check("单拳 → 攻击", len(atk) == 1, f"events={[e.action for e in ev]}")
-    if atk:
-        # 时间戳应该是「握拳那一刻」，不是确认窗结束那一刻
-        check("攻击时间戳落在握拳时刻（≤40ms 误差）", atk[0].t - t0 <= 0.04 + DT,
-              f"dt={(atk[0].t - t0) * 1000:.0f}ms")
-    ev = r.feed(0.5, hand("right", fist=True), hand("left"))
-    repeats = [e for e in ev if e.reason == "repeat"]
-    check("握拳不放 → 自动连击", len(repeats) >= 1, f"repeats={len(repeats)}")
-    r.feed(0.1, hand("right"), hand("left"))
-    check("松拳 → 停手", r.m.debug["fists"] == 0)
-
-    # 双拳：第二只拳在确认窗内出现 → 只出满堂彩，不出攻击
-    r2 = Runner()
-    r2.feed(DT, hand("right"), hand("left"))
-    r2.t += DT
-    ev = r2.m.feed(sample(r2.t, hand("right", fist=True), hand("left")))
-    check("第一只拳只挂起、不立刻出招", not [e for e in ev if e.action == "attack"])
-    r2.t += DT
-    ev2 = r2.m.feed(sample(r2.t, hand("right", fist=True), hand("left", fist=True)))
-    names = [e.action for e in ev2]
-    check("窗内第二只拳 → 满堂彩", "finisher" in names, f"events={names}")
-    check("满堂彩不误发普通攻击", "attack" not in names, f"events={names}")
-    r2.t += DT
-    ev3 = r2.m.feed(sample(r2.t, hand("right", fist=True), hand("left", fist=True)))
-    check("双拳按住只触发一次满堂彩", not [e for e in ev3 if e.action == "finisher"])
-
-    # 双拳相隔太久：先出攻击，第二拳再满堂彩
-    r3 = Runner()
-    r3.feed(DT, hand("right"), hand("left"))
-    ev = r3.feed(0.3, hand("right", fist=True), hand("left"))
-    check("超时未等来第二拳 → 正常攻击", len([e for e in ev if e.action == "attack"]) == 1)
-    ev = r3.feed(0.1, hand("right", fist=True), hand("left", fist=True))
-    check("第二拳随后到来 → 满堂彩", any(e.action == "finisher" for e in ev))
-
-
-def test_concurrent() -> None:
-    print("· 并发：边走边出槌、跳起来挥槌")
-    r = Runner()
-    r.feed(DT, hand("right"), hand("left"))
-    ev = r.feed(0.4, hand("right", dx=90, fist=True), hand("left"))
-    names = [e.action for e in ev]
-    check("走位与攻击同帧并存", r.m.held["right"] and "attack" in names,
-          f"held={r.m.held} events={names}")
-
-    r2 = Runner()
-    r2.feed(DT, hand("right"), hand("left"))
-    ev = r2.feed(0.4, hand("right", dy=70, fist=True), hand("left", dy=70))
-    names = [e.action for e in ev]
-    check("跳跃与攻击并发", r2.m.held["jump"] and "attack" in names, f"events={names}")
-
-
-def test_origin_drift() -> None:
-    print("· 原点漂移：手停在新位置一段时间后原点跟上")
-    r = Runner(pose_origin_tau_s=0.5)
-    r.feed(DT, hand("right"), hand("left"))
-    r.feed(0.1, hand("right", dx=30), hand("left"))       # 30 < 40，落在回中区
-    r.feed(1.5, hand("right", dx=30), hand("left"))
-    dx = r.m.debug["dx"]["right"]
-    check("回中区长时间停留 → 原点跟随（dx 收敛到 0）", abs(dx) < 8.0, f"dx={dx:.1f}")
-
-    # 走位过程中原点不跟随，否则走两秒自己就停了
-    r2 = Runner(pose_origin_tau_s=0.5)
-    r2.feed(DT, hand("right"), hand("left"))
-    r2.feed(0.3, hand("right", dx=90), hand("left"))
-    r2.feed(2.0, hand("right", dx=90), hand("left"))
-    check("走位中原点冻结、不会自己走停", r2.m.held["right"], f"held={r2.m.held}")
-
-
-def test_hand_lost() -> None:
-    print("· 单帧漏检容忍")
-    r = Runner()
-    r.feed(DT, hand("right"), hand("left"))
-    r.feed(0.3, hand("right", dx=90), hand("left"))
-    r.t += DT
-    r.m.feed(sample(r.t, None, hand("left")))           # 右手这一帧丢了
-    check("单帧漏检不打断走位", r.m.held["right"])
-    r.feed(0.5, None, hand("left"))
-    check("长时间看不见 → 松手", not r.m.held["right"])
-
-
-def test_recenter() -> None:
-    print("· F6 原点归中")
-    r = Runner()
-    r.feed(DT, hand("right"), hand("left"))
-    r.feed(0.3, hand("right", dx=40), hand("left"))
-    r.m.recenter()
-    r.t += DT
-    r.m.feed(sample(r.t, hand("left"), hand("right", dx=40)))
-    check("重定原点后当前手位即中点", abs(r.m.debug["dx"]["right"]) < 3.0,
-          f"dx={r.m.debug['dx']['right']}")
-
-
-def test_bad_first_origin() -> None:
-    """回归：首帧原点取低了，原点必须自己修回来（实测那局 dy 卡在 +160）。"""
-    print("· 原点锁死回归：首帧取低了也要自己修回来")
-    m = PoseMapper(load_params())
-    low, rest = 430.0, 220.0          # 首帧手在画面很下方，之后回到自然高度
-
-    def push(t: float, y: float) -> None:
-        m.feed(PoseSample(t=t, hands={"left": HandPose("left", 320.0, y),
-                                      "right": HandPose("right", 320.0, y)},
-                          frame_w=W, frame_h=H))
-
-    push(0.03, low)
-    t = 0.03
-    for _ in range(int(6.0 / DT)):
-        t += DT
-        push(t, rest)
-    check("原点自己收敛到手自然高度（press ≈ 0）", abs(m.debug["press"]) < 12.0,
-          f"press={m.debug['press']:.0f}")
-
-    # 收敛后一次正常幅度的下压必须能蹲
-    for _ in range(int(0.25 / DT)):
-        t += DT
-        push(t, rest + DEEP)
-    check("收敛后按一次正常幅度 → 触发下蹲", m.held["down"], f"press={m.debug['press']:.0f}")
-
-    for _ in range(int(0.25 / DT)):
-        t += DT
-        push(t, rest)
-    check("抬手 → 站起", not m.held["down"])
+def run(seq, params=None, fps: float = 30.0):
+    """seq: [(持续秒数, {side: ratios})]，返回 (mapper, 事件列表, 末帧 held)。"""
+    m = PoseMapper(params or load_params())
+    events: list[str] = []
+    t = 0.0
+    dt = 1.0 / fps
+    for dur, hands in seq:
+        steps = max(1, int(round(dur / dt)))
+        for _ in range(steps):
+            t += dt
+            hs = {s: (hand(s, r[0], r[1]) if isinstance(r, tuple) else hand(s, r))
+                  for s, r in hands.items()}
+            for ev in m.feed(PoseSample(t=t, hands=hs)):
+                events.append(ev.action)
+    return m, events, dict(m.held)
 
 
 def main() -> int:
-    print("=== 手势映射验收 ===")
-    test_walk()
-    test_walk_tiers()
-    test_jump_crouch()
-    test_attack()
-    test_concurrent()
-    test_origin_drift()
-    test_hand_lost()
-    test_recenter()
-    test_bad_first_origin()
-    print()
-    if _fails:
-        print(f"GESTURE: FAIL ({len(_fails)}) → " + ", ".join(_fails))
-        return 1
-    print("GESTURE: PASS")
-    return 0
+    p = load_params()
+    enter = float(p["fist_enter_ms"])
+    exit_ms = float(p["fist_exit_ms"])
+
+    print("握拳 → 走位")
+    m, ev, held = run([(1.0, {"right": FIST, "left": OPEN})])
+    check("右拳保持 → 向右走", held["right"] and not held["left"])
+    check("单拳不触发满堂彩", "finisher" not in ev, f"事件={ev}")
+
+    m, ev, held = run([(1.0, {"left": FIST, "right": OPEN})])
+    check("左拳保持 → 向左走", held["left"] and not held["right"])
+
+    print("\n进入保持时间")
+    short = max(0.02, enter / 1000.0 - 0.05)
+    m, ev, held = run([(short, {"right": FIST}), (0.02, {"right": OPEN})])
+    check(f"握拳不足 {enter:.0f}ms 不触发", not held["right"])
+    m, ev, held = run([(enter / 1000.0 + 0.05, {"right": FIST}), (0.02, {"right": OPEN})])
+    check(f"握拳超过 {enter:.0f}ms 触发", held["right"])
+
+    print("\n退出与滞回")
+    m, ev, held = run([(0.5, {"right": FIST}), (0.5, {"right": LOOSE})])
+    check("握拳后松到半握（滞回区内）仍保持", held["right"])
+    m, ev, held = run([(0.5, {"right": FIST}),
+                       (exit_ms / 1000.0 + 0.1, {"right": OPEN})])
+    check("完全张开 → 停止", not held["right"])
+    m, ev, held = run([(0.5, {"right": FIST}),
+                       (exit_ms / 1000.0 - 0.04, {"right": OPEN}),
+                       (0.05, {"right": FIST})])
+    check("短暂张开又握回 → 不中断", held["right"])
+
+    print("\n不该触发的姿势")
+    m, ev, held = run([(1.0, {"right": HALF, "left": HALF})])
+    check("半握不触发", not held["right"] and not held["left"])
+    m, ev, held = run([(1.0, {"right": THREE, "left": OPEN})])
+    check("只有两指蜷曲不触发（min_fingers=4）", not held["right"])
+    m, ev, held = run([(1.0, {"right": OPEN, "left": OPEN})])
+    check("双手张开不触发", not held["right"] and not held["left"])
+
+    print("\n双拳 → 满堂彩")
+    rep = float(p["finisher_repeat_ms"]) / 1000.0
+    m, ev, held = run([(1.0, {"right": FIST, "left": FIST})])
+    check("双拳触发满堂彩", "finisher" in ev)
+    check("双拳时不再走位", not held["right"] and not held["left"])
+    upper = 1 + int(1.0 / rep) + 1
+    check(f"按住约 1 秒重复触发（间隔 {rep * 1000:.0f}ms）",
+          2 <= ev.count("finisher") <= upper, f"实际 {ev.count('finisher')} 次")
+
+    print("\n手丢失")
+    lost = float(p["fist_lost_ms"]) / 1000.0
+    m, ev, held = run([(0.5, {"right": FIST}), (lost - 0.05, {})])
+    check(f"手丢失不足 {lost * 1000:.0f}ms 仍保持", held["right"])
+    m, ev, held = run([(0.5, {"right": FIST}), (lost + 0.1, {})])
+    check(f"手丢失超过 {lost * 1000:.0f}ms → 停止", not held["right"])
+
+    print("\n比耶 → 攻击")
+    rep = float(p["attack_autorepeat_ms"]) / 1000.0
+    m, ev, held = run([(1.0, {"right": PEACE, "left": OPEN})])
+    check("右手比耶 → 触发攻击", "attack" in ev, f"事件={ev}")
+    check("比耶不算走位", not held["right"] and not held["left"])
+    upper = 1 + int(1.0 / rep) + 1
+    check(f"按住约 1 秒连击（间隔 {rep * 1000:.0f}ms）",
+          2 <= ev.count("attack") <= upper, f"实际 {ev.count('attack')} 次")
+
+    m, ev, held = run([(1.0, {"right": PEACE, "left": FIST})])
+    check("右手比耶 + 左手握拳 → 边走边打",
+          "attack" in ev and held["left"] and not held["right"], f"事件={ev}")
+
+    m, ev, held = run([(1.0, {"right": PEACE, "left": PEACE})])
+    check("双手比耶只出一条攻击流", ev.count("attack") <= upper, f"实际 {ev.count('attack')} 次")
+
+    m, ev, held = run([(0.5, {"right": PEACE}), (0.5, {"right": PEACE_LOOSE})])
+    check("比耶后手指略松（滞回区内）仍保持连击", held["attack"])
+
+    print("\n不该被当成比耶的姿势")
+    for name, ratios in (("只伸食指", POINT), ("伸三指", THREE_UP),
+                         ("握拳", FIST), ("半握", HALF), ("张开", OPEN)):
+        m, ev, held = run([(1.0, {"right": ratios, "left": ratios})])
+        check(f"{name} 不触发攻击", "attack" not in ev, f"事件={ev}")
+
+    print("\n手面朝下（下蹲）—— 判据已定，但默认关闭")
+    p_on = dict(load_params())
+    p_on["enable_crouch"] = True
+    m, ev, held = run([(1.0, {"right": (OPEN, PD_DOWN)})], p_on)
+    check("右手手面朝下 → 下蹲", held["down"])
+    m, ev, held = run([(1.0, {"left": (OPEN, PD_DOWN)})], p_on)
+    check("左手手面朝下 → 下蹲", held["down"])
+    m, ev, held = run([(1.0, {"right": (OPEN, PD_DOWN), "left": (OPEN, PD_DOWN)})], p_on)
+    check("双手朝下也只算一次下蹲", held["down"])
+    m, ev, held = run([(0.5, {"right": (OPEN, PD_DOWN)}), (0.5, {"right": (OPEN, PD_DOWN_LOOSE)})],
+                      p_on)
+    check("略微歪斜（滞回区内）仍保持下蹲", held["down"])
+    print("  不该被当成手面朝下：")
+    for name, pd in (("侧立（拇指朝上）", PD_SIDE), ("掌心朝上", PD_UP),
+                     ("掌心正对摄像头", PD_CAM)):
+        m, ev, held = run([(1.0, {"right": (OPEN, pd)})], p_on)
+        check(f"{name} 不触发下蹲", not held["down"])
+    m, ev, held = run([(1.0, {"right": (OPEN, PD_RELAXED)})], p_on)
+    check("自然下垂会被判成朝下（这是已知规则冲突，不是 bug）", held["down"])
+
+    print("\n未采集验证的手势默认关闭")
+    m, ev, held = run([(1.0, {"right": FIST, "left": FIST})])
+    check("不产生跳跃/闪避事件", not ({"jump", "dash"} & set(ev)), f"事件={ev}")
+    check("不产生下蹲（enable_crouch 默认 false）", not held["down"])
+    m, ev, held = run([(1.0, {"right": (OPEN, PD_DOWN)})])
+    check("默认关闭时手面朝下也不下蹲", not held["down"])
+
+    print(f"\n共 {_checks} 项，失败 {len(_fails)} 项")
+    print("GESTURE: PASS" if not _fails else "GESTURE: FAIL")
+    return 0 if not _fails else 1
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    raise SystemExit(main())

@@ -120,9 +120,12 @@ class PlayerBody:
     def request_jump(self) -> None:
         self.jump_buffer_t = float(DATA.assist["jump_buffer_ms"]) / 1000.0
 
-    def request_dash(self) -> bool:
+    def request_dash(self, direction: int | None = None) -> bool:
+        """抢步。`direction` 为 -1/+1 时强制朝该方向突进（手势突进用），None 沿用当前朝向。"""
         if self.dash_cd > 0.0 or self.dead:
             return False
+        if direction in (-1, 1):
+            self.facing = int(direction)
         self.dash_t = float(DATA.motion["dash_duration_ms"]) / 1000.0
         self.dash_cd = float(DATA.motion["dash_cooldown_s"])
         self.invincible_t = max(self.invincible_t, float(DATA.motion["dash_invincible_ms"]) / 1000.0)
@@ -341,6 +344,26 @@ class PlayerBody:
                     self.x = s.right + self.WIDTH / 2
                 self.vx = 0.0
                 box = self.aabb()
+        self._clamp_world_x(dx)
+
+    def _clamp_world_x(self, dx: float) -> None:
+        """地图左右边界：撞墙，而不是走出去掉进虚空摔死。
+
+        地形只在地图两端之外是空的，所以走出最外沿就是「掉出游戏边界」——
+        玩家会莫名其妙死掉，且没有任何提示。这里用关卡地形自身的最外沿做硬墙
+        （`Level.left_wall` / `right_wall`），位置由数据决定，不写死坐标。
+        """
+        half = self.WIDTH / 2.0
+        left = getattr(self.level, "left_wall", None)
+        right = getattr(self.level, "right_wall", None)
+        if left is not None and self.x - half < left:
+            self.x = left + half
+            if dx < 0:
+                self.vx = 0.0
+        if right is not None and self.x + half > right:
+            self.x = right - half
+            if dx > 0:
+                self.vx = 0.0
 
     def _bounce_pad_at(self, prev_bottom: float, dy: float):
         """本帧落点是否踩到弹跳鼓。只有从上方落下才触发（平走撞到侧面不算）。"""

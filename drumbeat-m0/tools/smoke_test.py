@@ -50,6 +50,35 @@ def _low_wall_ahead(level, x: float) -> bool:
     return False
 
 
+def _bounds_check() -> list[str]:
+    """地图左右边界：撞墙而不是掉出地图摔死（2026-12-07 用户要求）。
+
+    贴边跑 3 秒（含一次朝墙的抢步）后，角色必须仍在墙内侧、仍存活。
+    """
+    from drumbeat.level import Level
+    from drumbeat.motion import PlayerBody
+
+    errs: list[str] = []
+    lv = Level()
+    p = PlayerBody(lv)
+    half = p.WIDTH / 2.0
+    left, right = float(lv.left_wall), float(lv.right_wall)
+    for name, start, direction, wall in (
+            ("左", left + 3.0, -1.0, left),
+            ("右", right - 3.0, 1.0, right)):
+        p.respawn(start)
+        for i in range(int(3.0 / FIXED)):
+            if i == 30:
+                p.request_dash(int(direction))
+            p.step(FIXED, direction, False, False, False)
+        edge = p.x - half if direction < 0 else p.x + half
+        if p.dead:
+            errs.append(f"{name}边界：贴墙跑 3 秒后阵亡")
+        if (edge - wall) * direction > 1e-6:
+            errs.append(f"{name}边界：x{edge:.2f} 越过墙 {wall:.2f}（超出 {edge - wall:+.2f}）")
+    return errs
+
+
 def main() -> int:
     g = Game()
     # 测试直接从可玩状态起步：Game 默认停在 menu，需显式进入游戏
@@ -179,6 +208,8 @@ def main() -> int:
     print("面板/手感自检:", "PASS" if not panel_err else f"FAIL {panel_err}")
 
     st = g.judgement.stats()
+    bounds_err = _bounds_check()
+    print("地图左右边界:", "PASS" if not bounds_err else f"FAIL {bounds_err}")
     print("=== 冒烟测试结果 ===")
     print(f"玩家 x = {g.player.x:.2f} (目标 {g.level.goal_x:.0f})   状态 = {g.state}   HP = {g.player.hp:.0f}")
     print(f"移速 = {g.player.speed:.2f}   板式 = {g.music.layer_name} {g.music.bpm:.0f}BPM")
@@ -195,7 +226,8 @@ def main() -> int:
           and st["perfect_rate"] >= 0.75
           and abs(st["mean_dt_ms"]) <= 30.0
           and g.level.killed_enemies == g.level.total_enemies
-          and not panel_err)
+          and not panel_err
+          and not bounds_err)
     print("SMOKE:", "PASS" if ok else "FAIL")
     return 0 if ok else 1
 

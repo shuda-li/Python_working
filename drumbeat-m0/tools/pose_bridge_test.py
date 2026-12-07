@@ -7,6 +7,7 @@
 2. 手势的边沿事件带的是**音频时钟**时间戳，落到判定层手里仍走「按键帧锚点」；
 3. 游戏真的消费了这些注入（攻击进入 started，走位把玩家推出去）。
 
+手型方案（2026-12-06 起）：走位=握拳、满堂彩=双拳、攻击=比耶。
 用法（在 drumbeat-m0 目录下）：
     python tools/pose_bridge_test.py
 验收标准：最后一行打印 `POSE BRIDGE: PASS`。
@@ -29,9 +30,40 @@ from drumbeat.app import Game                       # noqa: E402
 from drumbeat.gesture import PoseService            # noqa: E402
 from drumbeat.gesture.mapping import HandPose, PoseSample  # noqa: E402
 from drumbeat.gesture.params import load_params     # noqa: E402
+from drumbeat.model.hand_source import frame_from_sample  # noqa: E402
 
 CX, CY = 320.0, 300.0
+FIST = [0.82, 0.84, 0.80, 0.90]      # 握紧
+OPEN = [1.70, 1.85, 1.80, 1.65]      # 张开
+PEACE = [1.73, 1.87, 1.07, 0.97]     # 比耶
 _fails: list[str] = []
+
+
+class FeedSource:
+    """测试用假后端：按脚本吐 `HandFrame`（跳过摄像头与模型）。"""
+
+    name = "feed"
+
+    def __init__(self) -> None:
+        self.frames: list = []
+        self.error = ""
+        self.fps = 0.0
+        self.latency_ms = 0.0
+        self.preview_frame = None
+        self.preview_frame_data = None
+
+    def start(self) -> bool:
+        return True
+
+    def stop(self) -> None:
+        self.frames.clear()
+
+    def poll(self):
+        return self.frames[-1] if self.frames else None
+
+    def drain(self) -> list:
+        out, self.frames = self.frames, []
+        return out
 
 
 def check(name: str, ok: bool, detail: str = "") -> None:
@@ -42,21 +74,14 @@ def check(name: str, ok: bool, detail: str = "") -> None:
         print(f"  [FAIL] {name}  {detail}")
 
 
-def hp(side: str, dx: float = 0.0, dy: float = 0.0, fist: bool = False) -> HandPose:
-    return HandPose(side=side, x=CX + dx, y=CY - dy, fist=fist)
+def hp(side: str, ratios) -> HandPose:
+    return HandPose(side=side, x=CX, y=CY, fist=sum(ratios) < 4.0,
+                    fist_ratio=sum(ratios) / len(ratios), ratios=list(ratios),
+                    has_3d=True)
 
 
-def push(svc: PoseService, t: float, right=None, left=None) -> None:
-    hands = {}
-    if right is not None:
-        hands["right"] = right
-    if left is not None:
-        hands["left"] = left
-    svc.queue.put_nowait(PoseSample(t=t, hands=hands, frame_w=640, frame_h=480))
-
-
-def settle(svc: PoseService, g, frames: int = 4) -> tuple:
-    """连续喂几帧（映射有 EMA 与迟滞，一帧看不出结果）。
+def feed(svc: PoseService, g, t0: float, pose: dict, n: int, dt: float = 0.034):
+    """连续喂 n 帧同一手型（映射有进入/退出确认窗，一帧看不出结果）。
 
     每帧都是新的 InputFrame，这里把各帧注入的按键累积到最后返回的那帧上，
     方便断言「这几帧里到底注入了什么」。
@@ -64,10 +89,14 @@ def settle(svc: PoseService, g, frames: int = 4) -> tuple:
     frame = None
     fired: list[str] = []
     presses: list = []
-    for _ in range(frames):
-        t = g.audio.audio_time()
-        frame = g.inputs.poll(t)
-        fired += svc.poll_into(frame, t, g.inputs.kbd_held)
+    for i in range(n):
+        t = t0 + dt * i
+        hands = {s: hp(s, r) for s, r in pose.items() if r is not None}
+        sample = PoseSample(t=t, hands=hands, frame_w=640, frame_h=480)
+        svc.source.frames.append(frame_from_sample(sample))
+        ta = g.audio.audio_time()
+        frame = g.inputs.poll(ta)
+        fired += svc.poll_into(frame, ta, g.inputs.kbd_held)
         presses += list(frame.presses)
     if frame is not None:
         frame.presses = presses
@@ -80,35 +109,29 @@ def main() -> int:
     g.state = "playing"
     svc = PoseService(load_params())
     svc.enabled = True                     # 跳过摄像头，直接喂样本
+    svc.source = FeedSource()
     svc._t0 = time.perf_counter()
+    enter_ms = float(svc.p.get("fist_enter_ms", 150.0))
+    n_hold = int(enter_ms / 34.0) + 4      # 覆盖进入确认窗
 
-    # --- 1. 走位 ---
+    # --- 1. 右拳 → 走位 ---
     now = time.perf_counter()
-    push(svc, now, hp("right"), hp("left"))
-    settle(svc, g)
-    for i in range(6):
-        push(svc, now + 0.034 * (i + 1), hp("right", dx=90), hp("left"))
-    frame, _ = settle(svc, g)
-    check("右手右移 → frame.held['right']", bool(frame.held.get("right")), f"held={frame.held}")
+    frame, _ = feed(svc, g, now, {"right": FIST, "left": OPEN}, n_hold)
+    check("右拳 → frame.held['right']", bool(frame.held.get("right")), f"held={frame.held}")
     x0 = g.player.x
     g._handle_input(frame, g.audio.audio_time())
     g._step(1 / 120, g.audio.audio_time())
     check("游戏真的往右走了", g.player.x >= x0, f"x {x0:.3f} → {g.player.x:.3f}")
 
     # --- 2. 松手要松 ---
-    for i in range(10):
-        push(svc, now + 1.0 + 0.034 * i, hp("right", dx=10), hp("left"))
-    frame, _ = settle(svc, g)
-    check("回中 → frame.held 不再按着右", not frame.held.get("right"), f"held={frame.held}")
+    frame, _ = feed(svc, g, now + 1.0, {"right": OPEN, "left": OPEN}, n_hold)
+    check("张开 → frame.held 不再按着右", not frame.held.get("right"), f"held={frame.held}")
 
-    # --- 3. 单拳出槌：事件时间戳必须是音频时钟 ---
+    # --- 3. 比耶出槌：事件时间戳必须是音频时钟 ---
     t_audio = g.audio.audio_time()
-    t_fist = time.perf_counter()
-    for i in range(6):                       # 覆盖 110ms 的确认窗
-        push(svc, t_fist + 0.034 * i, hp("right", fist=True), hp("left"))
-    frame, fired = settle(svc, g, frames=6)
+    frame, fired = feed(svc, g, now + 2.0, {"right": PEACE, "left": OPEN}, n_hold)
     atk = [p for p in frame.presses if p.action == "attack"]
-    check("单拳 → 注入 attack 按键", len(atk) >= 1, f"fired={fired}")
+    check("比耶 → 注入 attack 按键", len(atk) >= 1, f"fired={fired}")
     if atk:
         check("注入时间戳落在音频时钟上（与当前帧差 ≤0.4s）",
               abs(atk[0].audio_time - t_audio) <= 0.4,
@@ -127,22 +150,15 @@ def main() -> int:
     # --- 5. 双拳 → 满堂彩事件（鼓劲未满时游戏侧给出拒绝，而不是静默丢弃）---
     svc2 = PoseService(load_params())
     svc2.enabled = True
+    svc2.source = FeedSource()
     svc2._t0 = time.perf_counter()
-    t0 = time.perf_counter()
-    push(svc2, t0, hp("right"), hp("left"))
-    t = g.audio.audio_time()
-    f = g.inputs.poll(t)
-    svc2.poll_into(f, t, g.inputs.kbd_held)
-    push(svc2, t0 + 0.03, hp("right", fist=True), hp("left"))
-    f = g.inputs.poll(g.audio.audio_time())
-    svc2.poll_into(f, g.audio.audio_time(), g.inputs.kbd_held)
-    push(svc2, t0 + 0.06, hp("right", fist=True), hp("left", fist=True))
-    f = g.inputs.poll(g.audio.audio_time())
-    svc2.poll_into(f, g.audio.audio_time(), g.inputs.kbd_held)
+    f, _ = feed(svc2, g, time.perf_counter(), {"right": FIST, "left": FIST}, n_hold)
     fins = [p for p in f.presses if p.action == "finisher"]
     atks = [p for p in f.presses if p.action == "attack"]
     check("双拳 → 注入 finisher（且不发普通攻击）", bool(fins) and not atks,
           f"finisher={len(fins)} attack={len(atks)}")
+    check("双拳时不再走位", not f.held.get("right") and not f.held.get("left"),
+          f"held={f.held}")
 
     print()
     if _fails:
